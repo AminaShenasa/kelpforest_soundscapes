@@ -1,0 +1,33 @@
+Model,Spec,R2,Adj_R2,n,AIC,BIC,dBIC
+Habitat SVM,red_urchin_density + green_urchin_density + stipe_density,0.909,0.771,6,-5.142,-6.183,0
+Habitat SVM,red_urchin_density,0.824,0.78,6,-5.226,-5.851,0.333
+Habitat SVM,red_urchin_density + red_urchin_biomass + green_urchin_density + stipe_density,0.923,0.613,6,-4.144,-5.394,0.789
+Habitat SVM,red_urchin_density + green_urchin_density,0.846,0.743,6,-4.015,-4.848,1.335
+Habitat SVM,red_urchin_density + red_urchin_biomass + green_urchin_density,0.885,0.712,6,-3.753,-4.794,1.389
+Habitat SVM,red_urchin_density + stipe_density,0.843,0.738,6,-3.902,-4.735,1.448
+Habitat SVM,red_urchin_density + red_urchin_biomass,0.837,0.729,6,-3.693,-4.526,1.657
+Habitat SVM,red_urchin_density + red_urchin_biomass + stipe_density,0.846,0.615,6,-2.019,-3.06,3.123
+Habitat SVM,red_urchin_biomass,0.434,0.293,6,1.79,1.165,7.348
+Habitat SVM,green_urchin_density,0.403,0.254,6,2.11,1.486,7.669
+Habitat SVM,red_urchin_biomass + green_urchin_density,0.504,0.173,6,3.004,2.171,8.355
+Habitat SVM,stipe_density,0.324,0.155,6,2.854,2.23,8.413
+Habitat SVM,1,0,0,6,3.207,2.79,8.974
+Habitat SVM,red_urchin_biomass + stipe_density,0.441,0.069,6,3.712,2.879,9.063
+Habitat SVM,green_urchin_density + stipe_density,0.432,0.054,6,3.81,2.977,9.16
+Habitat SVM,red_urchin_biomass + green_urchin_density + stipe_density,0.504,-0.24,6,4.999,3.957,10.141
+Urchin PC1,red_urchin_density + stipe_density,0.951,0.919,6,6.871,6.038,0
+Urchin PC1,red_urchin_density + red_urchin_biomass + stipe_density,0.958,0.896,6,7.936,6.894,0.857
+Urchin PC1,red_urchin_density + green_urchin_density + stipe_density,0.954,0.884,6,8.597,7.556,1.518
+Urchin PC1,red_urchin_density + red_urchin_biomass + green_urchin_density + stipe_density,0.959,0.796,6,9.824,8.575,2.537
+Urchin PC1,red_urchin_density,0.775,0.719,6,14.066,13.441,7.403
+Urchin PC1,red_urchin_density + green_urchin_density,0.807,0.679,6,15.143,14.31,8.272
+Urchin PC1,red_urchin_density + red_urchin_biomass,0.792,0.654,6,15.589,14.756,8.718
+Urchin PC1,red_urchin_density + red_urchin_biomass + green_urchin_density,0.811,0.527,6,17.029,15.988,9.95
+Urchin PC1,red_urchin_biomass,0.393,0.242,6,20.02,19.396,13.358
+Urchin PC1,1,0,0,6,21.018,20.602,14.564
+Urchin PC1,red_urchin_biomass + stipe_density,0.441,0.068,6,21.529,20.696,14.658
+Urchin PC1,red_urchin_biomass + green_urchin_density,0.401,0.002,6,21.941,21.108,15.07
+Urchin PC1,stipe_density,0.127,-0.092,6,22.205,21.58,15.542
+Urchin PC1,green_urchin_density,0.123,-0.097,6,22.232,21.607,15.57
+Urchin PC1,red_urchin_biomass + green_urchin_density + stipe_density,0.441,-0.398,6,23.529,22.488,16.45
+Urchin PC1,green_urchin_density + stipe_density,0.146,-0.423,6,24.069,23.236,17.198

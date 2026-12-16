@@ -1,0 +1,7 @@
+Model,df,AIC,BIC,dAIC,dBIC
+Distance x substrate,38,4021.2,4199.6,0,39.6
+"Distance factor, t",14,4094.3,4160,73.1,0
+"Linear, t (final)",5,4137.1,4160.5,115.9,0.5
+"Linear, t + disp(dist)",6,4138.5,4166.6,117.3,6.6
+"Hinge at 8 m, t",6,4138.9,4167.1,117.7,7.1
+"Linear, Gaussian",4,4156.2,4175,135,15

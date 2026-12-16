@@ -1,0 +1,12 @@
+Item,Value
+Event random intercept SD (dB),2.439
+Event variance,5.947
+Residual scale (t family),2.363
+t degrees of freedom,6.193
+Observations,808
+Events,76
+AIC,4137.056
+BIC,4160.529
+Log-likelihood,-2063.528
+R2 marginal,0.078
+R2 conditional,0.464
