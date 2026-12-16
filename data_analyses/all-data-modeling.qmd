@@ -1,0 +1,4182 @@
+---
+title: "all-data-modeling"
+format: html
+editor: visual
+---
+
+# qmd setup
+
+## 1. Load packages
+
+```{r}
+rm(list = ls())
+
+#| message: false
+#| warning: false
+
+# data wrangling / paths
+library(readr)
+library(dplyr)
+library(tidyr)
+library(purrr)
+library(lubridate)
+library(here)
+library(tibble)
+
+# plotting
+library(ggplot2)
+library(ggtext)
+library(ggrepel)
+library(patchwork)
+library(cowplot)
+library(egg)
+library(grid)
+library(scales)
+library(svglite)
+library(sf)
+library(ggstar)
+library(tigris)
+
+# modeling
+library(kernlab)
+library(MASS)
+library(nlme)
+library(car)
+library(emmeans)
+library(psych)
+library(vegan)
+library(broom)
+library(kableExtra)
+
+# sun position
+library(suncalc)
+
+# acoustic attenuation 
+library(tuneR)
+library(glmmTMB)
+library(DHARMa)
+
+library(conflicted)
+conflict_prefer("select",    "dplyr", quiet = TRUE)
+conflict_prefer("filter",    "dplyr", quiet = TRUE)
+conflict_prefer("mutate",    "dplyr", quiet = TRUE)
+conflict_prefer("summarise", "dplyr", quiet = TRUE)
+conflict_prefer("n",         "dplyr", quiet = TRUE)
+conflict_prefer("first",     "dplyr", quiet = TRUE)
+conflict_prefer("recode",    "dplyr", quiet = TRUE)
+conflict_prefer("margin",    "ggplot2", quiet = TRUE)
+conflicts_prefer(kernlab::cross)
+conflicts_prefer(stats::step)
+
+set.seed(123)
+```
+
+## 2. Constants
+
+```{r}
+
+ROOT <- here::here()
+
+knitr::opts_knit$set(root.dir = here::here())
+
+# labels
+BARREN_LABEL <- "Barren"
+FOREST_LABEL <- "Macro_Forest"
+
+HABITAT_PREDICTORS <- c("aci", "ndsi", "aei", "adi")
+URCHIN_PREDICTORS  <- c("aci", "ndsi")
+
+HAB_LEVELS <- c("Urchin Barren", "Macrocystis Forest")
+
+# fixed left-to-right site order: forests first, then barrens
+SITE_ORDER <- c("Battery_Island", "Crow_Island", "Middle_Island",   # forests
+                "Harris_Island", "Sandy_Cove", "Samsing_Cove")       # barrens
+
+# time
+SITE_TZ    <- "America/Sitka"   # deployment is Sitka, AK (AKDT = UTC-8 in July)
+SOURCE_TZ  <- "UTC"             # HydroMoth records UTC
+
+PLOT_DATES <- as.Date(c("2025-07-24", "2025-07-25", "2025-07-26", "2025-07-27"))
+
+# paths
+
+ACOUSTIC_DIR <- file.path(ROOT, "data", "acoustic_data", "filtered_data")
+ACOUSTIC_DIR_RAW <- file.path (ROOT, "data", "acoustic_data","grazing_experiment")
+FIG_DIR <- file.path(ROOT, "data_analyses", "figures")
+SPL_DIR <- file.path (ROOT, "data", "acoustic_data", "spl_data")
+TAB_DIR  <- file.path(ROOT, "data_analyses", "tables")
+dir.create(TAB_DIR, showWarnings = FALSE, recursive = TRUE)
+
+  # urchin grazing indices from the 0m hydromoth
+PATH_CCA  <- file.path(ACOUSTIC_DIR, "0m_cca_urchin_indices.csv")
+PATH_ROCK <- file.path(ACOUSTIC_DIR, "0m_rock_urchin_indices.csv")
+PATH_KELP <- file.path(ACOUSTIC_DIR, "0m_kelp_urchin_indices.csv")
+  
+  # urchin grazing acoustics from all hydromoths (0m-15m)
+PATH_CCA_RAW <- file.path(ACOUSTIC_DIR_RAW, "cca")
+PATH_ROCK_RAW <- file.path(ACOUSTIC_DIR_RAW, "rock")
+PATH_KELP_RAW <- file.path(ACOUSTIC_DIR_RAW, "kelp")
+
+PATH_ATT <- file.path(ROOT, "data", "attenuation_model_data.csv")
+
+PATH_ECO  <- file.path(ROOT, "data", "ecological_data", "ecological_variables_summary.csv")
+
+PATH_COMMUNITY  <- file.path(ROOT, "data", "ecological_data", "community_data.csv")
+PATH_URCHIN_GSI <- file.path(ROOT, "data", "ecological_data", "urchin_gsi.csv")
+PATH_SEA_TEMP   <- file.path(ROOT, "data", "environmental_data", "noaa_sea_temp.txt")
+PATH_TIDES_JULY <- file.path(ROOT, "data", "environmental_data", "noaa_july_tides_2025.txt")
+
+stopifnot(all(file.exists(PATH_CCA, PATH_ROCK, PATH_KELP, PATH_ECO)))
+
+# study location (suncalc)
+SITKA_LAT <- 57.0531
+SITKA_LON <- -135.3309
+
+# habitat colours / labels keyed to the type values in the data (Barren / Macro_Forest)
+hab_cols <- c("Barren" = "#F8766D", "Macro_Forest" = "#00BFC4")
+hab_labs <- c("Barren" = "Urchin Barren", "Macro_Forest" = "*Macrocystis* Forest")
+
+hab_cols_long <- c("Urchin Barren"      = "#F8766D",
+                   "Macrocystis Forest" = "#00BFC4")
+
+hab_fill  <- function(name = "Habitat Type") {
+  scale_fill_manual(values = hab_cols, labels = hab_labs, name = name)
+}
+hab_color <- function(name = "Habitat Type") {
+  scale_color_manual(values = hab_cols, labels = hab_labs, name = name)
+}
+
+# SVM hyperparameters
+SVM_KERNEL <- "rbfdot"
+SVM_SIGMA  <- 0.25
+SVM_COST   <- 1
+
+# figure constants (Science: 5-9 pt text, 18.3 cm full width) 
+TXT      <- 7                 # pt, every piece of text
+TXT_GEOM <- TXT / ggplot2::.pt       # same size for geom_text()/annotate() 
+FIG_W    <- 18.3              # cm
+LINE_W   <- 0.4               # axis/tick line width
+
+
+# one save helper so every figure is exported the same way
+fig_save <- function(plot, name, height, width = FIG_W, dpi = 600) {
+  ggsave(file.path(FIG_DIR, name), plot,
+         width = width, height = height, units = "cm",
+         dpi = dpi, device = ragg::agg_png)
+}
+
+# shared text block used by both themes
+
+text_block <- function() {
+  theme(
+    text         = element_text(size = TXT),
+    axis.text    = element_text(size = TXT),
+    axis.title   = element_text(size = TXT),
+    strip.text   = element_text(size = TXT, face = "bold"),
+    plot.title   = element_text(size = TXT, face = "bold", margin = margin(b = 4)),
+    plot.caption = element_text(size = TXT),
+    legend.title = element_text(size = TXT),
+    legend.text  = element_markdown(size = TXT),
+    legend.key.size = unit(0.35, "cm")
+  )
+}
+
+# axis-line style (bar plots) 
+theme_urchin <- function(angle_x = 0) {
+  theme_bw(base_size = TXT) +
+    theme(
+      panel.border       = element_blank(),
+      axis.line          = element_line(colour = "grey20", linewidth = LINE_W),
+      axis.ticks         = element_line(colour = "grey20", linewidth = LINE_W),
+      panel.grid.major.y = element_line(colour = "grey92", linewidth = 0.3),
+      panel.grid.major.x = element_blank(),
+      panel.grid.minor   = element_blank(),
+      strip.background   = element_blank(),
+      legend.position    = "bottom",
+      panel.spacing.x    = unit(1, "lines")
+    ) +
+    text_block() +
+    theme(axis.text.x = element_markdown(
+      size = TXT, angle = angle_x, hjust = if (angle_x == 0) 0.5 else 1))
+}
+
+# boxed style (tidal panel, emmeans, regressions) 
+theme_urchin_boxed <- function() {
+  theme_bw(base_size = TXT) +
+    theme(
+      panel.grid.minor = element_blank(),
+      panel.grid.major = element_line(color = "grey90"),
+      strip.background = element_blank(),
+      legend.position  = "bottom",
+      panel.spacing.x  = unit(0, "lines")
+    ) +
+    text_block()
+}
+```
+
+## 3. Load habitat data
+
+```{r}
+eco_data <- read.csv(PATH_ECO) %>%
+  rename(
+    red_urchin_biomass   = `Mean.Mean.Red.Urchin.Biomass...m2.`,
+    stipe_density        = `Mean.Mean.Stipe.Density..m.2..`,
+    red_urchin_density   = `Mean.Strongylocentrotus.franciscanus..red.urchin.m.2.`,
+    green_urchin_density = `Mean.Strongylocentrotus..green.urchin.m.2.`
+  ) %>%
+  mutate(join_key = tolower(site))
+
+ECO_VARS <- c(red_urchin_density   = "Red urchin density (m\u00B2)",
+              red_urchin_biomass   = "Red urchin biomass (m\u00B2)",
+              green_urchin_density = "Green urchin density (m\u00B2)",
+              stipe_density        = "Macrocystis stipe density (m\u00B2)")
+
+all_data <- read.csv(here("data", "acoustic_data", "filtered_data", "habitat_acoustic_indices.csv"))
+
+keep_rows <- complete.cases(all_data[, c(HABITAT_PREDICTORS, "type")])
+habitat_model_data <- all_data[keep_rows, ]
+
+cat("Rows used:", nrow(habitat_model_data), "of", nrow(all_data), "\n")
+print(table(habitat_model_data$type))
+
+habitat_model_data$full_datetime <- ymd_hms(habitat_model_data$full_datetime, tz = "UTC")
+habitat_model_data$type <- factor(habitat_model_data$type,
+                                  levels = c(BARREN_LABEL, FOREST_LABEL))
+stopifnot(inherits(habitat_model_data$full_datetime, "POSIXct"))
+```
+
+```{r}
+stopifnot(exists("all_data"))
+
+needed <- c(HABITAT_PREDICTORS, "type", "site", "full_datetime")
+missing <- setdiff(needed, names(all_data))
+if (length(missing)) stop("all_data is missing: ", paste(missing, collapse = ", "))
+
+all_data$type <- factor(all_data$type, levels = c(BARREN_LABEL, FOREST_LABEL))
+str(all_data[, needed])
+```
+
+## 4. Clock Conversion
+
+```{r}
+# If the tzone attribute is empty, R will treat it as system-local. Force UTC.
+if (is.null(attr(habitat_model_data$full_datetime, "tzone")) ||
+    attr(habitat_model_data$full_datetime, "tzone") == "") {
+  attr(habitat_model_data$full_datetime, "tzone") <- SOURCE_TZ
+}
+
+habitat_model_data <- habitat_model_data %>%
+  mutate(
+    dt_local = with_tz(full_datetime, SITE_TZ),    
+    DATE     = as.Date(dt_local, tz = SITE_TZ),    
+    HOUR     = hour(dt_local)
+  ) 
+
+# Verification: a UTC hour of 23 must become a Sitka hour of 15 (UTC-8).
+cat("UTC vs Sitka offset check:\n")
+print(head(data.frame(
+  utc   = format(habitat_model_data$full_datetime[1:3], "%Y-%m-%d %H:%M:%S %Z"),
+  local = format(habitat_model_data$dt_local[1:3],      "%Y-%m-%d %H:%M:%S %Z"),
+  DATE  = habitat_model_data$DATE[1:3],
+  HOUR  = habitat_model_data$HOUR[1:3]
+)))
+
+# The date must match the LOCAL calendar day, not the UTC one.
+stopifnot(all(habitat_model_data$DATE ==
+              as.Date(format(habitat_model_data$dt_local, "%Y-%m-%d"))))
+```
+
+# Habitat SVM (Barren vs Macro_Forest)
+
+Data description:
+
+This data file includes acoustic indices over the 5-day survey period from the Macrocystis forest sites (Crow Island, Middle Island, and Battery Island) and urchin barren sites (Harris Island, Samsing Cove, and Sandy Cove). The four indices selected for this study were the Normalized Difference Soundscape Index (NDSI) (Kasten et al. 2025) , Acoustic Complexity Index (ACI) (Pieretti et al. 2011), Acoustic Diversity Index (ADI) (Villanueva-Rivera et al. 2011), and Acoustic Evenness Index (AEI) (Villanueva-Rivera et al. 2011). I processed acoustic recordings using Kaleidoscope Pro Analysis Software Version 5.7.0 (Released March 3, 2025; Approved by U.S. Fish and Wildlife Service). Each row consists of 1 minute of data of which each index was computed over.
+
+The four acoustic indices are used as predictors in the SVM model below.
+
+## 1. SVM
+
+```{r}
+# SVM hyperparameters
+    #SVM_KERNEL <- "rbfdot"
+    #SVM_SIGMA  <- 0.25
+    #SVM_COST   <- 1
+
+habitat_svm_model <- ksvm(
+  type ~ aci + ndsi + aei + adi,
+  data       = habitat_model_data,
+  kernel     = SVM_KERNEL,
+  kpar       = list(sigma = SVM_SIGMA),
+  C          = SVM_COST,
+  prob.model = TRUE,
+  scaled     = TRUE
+)             
+
+cat("Support vectors:", habitat_svm_model@nSV, "\n")
+
+train_pred <- predict(habitat_svm_model, newdata = habitat_model_data)
+conf_mat   <- table(Actual = habitat_model_data$type, Predicted = train_pred)
+conf_rate  <- prop.table(conf_mat, margin = 1)
+
+print(conf_mat)
+print(round(conf_rate, 3))
+
+misclass_rate <- 1 - sum(diag(conf_mat)) / sum(conf_mat)
+cat("\nMisclassification rate:", round(misclass_rate, 7))
+```
+
+```{r}
+# SVM hyperparameters
+    #SVM_KERNEL <- "rbfdot"
+    #SVM_SIGMA  <- 0.25
+    #SVM_COST   <- 1
+
+habitat_svm_cv <- ksvm(
+  type ~ aci + ndsi + aei + adi,
+  data   = habitat_model_data,
+  kernel = SVM_KERNEL,
+  kpar   = list(sigma = SVM_SIGMA),
+  C      = SVM_COST,
+  cross  = 5,
+  scaled = TRUE
+)
+cat("5-fold CV error:   ", round(cross(habitat_svm_cv), 7), "\n")
+cat("5-fold CV accuracy:", round(1 - cross(habitat_svm_cv), 7), "\n") 
+```
+
+```{r}
+habitat_probs <- predict(habitat_svm_model, newdata = habitat_model_data,
+                         type = "probabilities")
+
+habitat_model_data$prob_barren <- habitat_probs[, BARREN_LABEL]
+
+stopifnot(!anyNA(habitat_model_data$prob_barren))
+summary(habitat_model_data$prob_barren)
+```
+
+## 2. Habitat SVM Diagnostics
+
+Response profile plot
+
+```{r}
+aei_fixed <- mean(habitat_model_data$aei, na.rm = TRUE)
+adi_fixed <- mean(habitat_model_data$adi, na.rm = TRUE)
+
+profile_grid <- expand.grid(
+  ndsi = seq(min(habitat_model_data$ndsi), max(habitat_model_data$ndsi), length.out = 150),
+  aci  = seq(min(habitat_model_data$aci),  max(habitat_model_data$aci),  length.out = 150)
+) %>%
+  mutate(aei = aei_fixed, adi = adi_fixed)
+
+profile_grid$pred_class <- as.character(predict(habitat_svm_model, newdata = profile_grid))
+
+p_profile <- ggplot(profile_grid, aes(ndsi, aci, fill = pred_class)) +
+  geom_raster(interpolate = TRUE, alpha = 0.75) +
+  scale_fill_manual(values = c("Barren" = "#F8766D", "Macro_Forest" = "#00BFC4"),
+                    name = "type") +
+  labs(x = "ndsi", y = "aci",
+       title = "Habitat SVM response profile",
+       subtitle = sprintf("aei fixed at %.4f | adi fixed at %.4f", aei_fixed, adi_fixed)) +
+  theme_bw(base_size = 13)
+
+p_profile
+```
+
+Habitat site gradient
+
+```{r}
+
+base_pt <- 8
+
+idx_cols <- c(NDSI = "#648FFF", ACI = "#DC267F",
+              ADI  = "#FE6100", AEI = "#F9DE56")
+
+p_violin <- habitat_model_data %>%
+  dplyr::select(type, all_of(HABITAT_PREDICTORS)) %>%
+  pivot_longer(all_of(HABITAT_PREDICTORS), names_to = "index", values_to = "value") %>%
+  mutate(index = factor(toupper(index), levels = names(idx_cols)),
+         type  = factor(type, levels = c("Macro_Forest", "Barren"))) %>%
+  ggplot(aes(type, value, fill = index, colour = index)) +
+  geom_violin(linewidth = 0.4, trim = FALSE) +
+  facet_wrap(~ index, scales = "free_y", ncol = 1) +
+  scale_fill_manual(values = idx_cols) +
+  scale_colour_manual(values = idx_cols) +
+  scale_x_discrete(labels = c("Macro_Forest" = "*Macrocystis* Forest",
+                              "Barren"       = "Urchin Barren")) +
+  theme_classic(base_size = base_pt, base_family = "Helvetica") +
+  theme(
+    legend.position = "none",
+    text         = element_text(family = "Helvetica", size = base_pt),
+    axis.text.x  = element_markdown(family = "Helvetica", size = 7),
+    axis.text.y  = element_text(size = 6),
+    axis.title   = element_text(size = 8),
+    strip.text   = element_text(size = 8, face = "bold"),
+    axis.line    = element_line(linewidth = 0.3),
+    axis.ticks   = element_line(linewidth = 0.3)
+  ) +
+  labs(x = "Habitat type", y = NULL)
+
+p_violin
+
+ggsave(file.path(FIG_DIR, "habitat_predictors_violin.pdf"), p_violin,
+       width = 18.3, height = 14, units = "cm",
+       device = "pdf", useDingbats = FALSE)
+```
+
+```{r}
+plot_data <- habitat_model_data %>%
+  dplyr::select(type, all_of(HABITAT_PREDICTORS)) %>%
+  pivot_longer(all_of(HABITAT_PREDICTORS), names_to = "index", values_to = "value") %>%
+  mutate(index = factor(index, levels = c("ndsi", "aci", "adi", "aei")),
+         type  = factor(type, levels = c("Macro_Forest", "Barren")))
+
+# n per index x habitat type
+plot_data %>%
+  group_by(index, type) %>%
+  summarise(n_total   = n(),
+            n_missing = sum(is.na(value)),
+            n_plotted = sum(!is.na(value)),
+            .groups = "drop")
+
+# n per index only
+plot_data %>%
+  group_by(index) %>%
+  summarise(n_plotted = sum(!is.na(value)))
+```
+
+4-panel habitat response profile
+
+```{r}
+library(patchwork)
+
+# Build plotting dataframe
+plot_df <- habitat_model_data %>%
+  dplyr::select(ndsi, aci, adi, aei) %>%
+  dplyr::mutate(prob_barren = habitat_model_data$prob_barren)
+
+# Function to make one panel
+make_panel <- function(df, index, color) {
+  ggplot(df, aes(x = .data[[index]], y = prob_barren)) +
+    geom_point(color = color, alpha = 0.3, size = 0.4) +
+    geom_smooth(color = "black", se = FALSE, linewidth = 0.5) +
+    theme_classic(base_size = 9, base_family = "Helvetica") +
+    theme(
+      axis.title = element_text(size = 9),
+      axis.text  = element_text(size = 8),
+      axis.line  = element_line(linewidth = 0.3),
+      axis.ticks = element_line(linewidth = 0.3)
+    ) +
+    labs(x = toupper(index), y = NULL)
+}
+
+# Build each panel
+p1 <- make_panel(plot_df, "ndsi", "#648FFF")
+p2 <- make_panel(plot_df, "aci",  "#DC267F")
+p3 <- make_panel(plot_df, "adi",  "#FE6100")
+p4 <- make_panel(plot_df, "aei",  "#F9DE56")
+
+# Combine
+habitat_svm_panels <- wrap_plots(p1, p2, p3, p4, nrow = 1) +
+  plot_layout(axis_titles = "collect") &
+  labs(y = "Probability of assignment as\nUrchin Barrens (SVM)") &   
+  theme(plot.margin = margin(5, 5, 5, 5))
+
+habitat_svm_panels
+
+ggsave(file.path(FIG_DIR, "habitat_svm_response_profile.pdf"), habitat_svm_panels,
+       width = 18.3, height = 9, units = "cm",
+       device = "pdf", useDingbats = FALSE)
+```
+
+Habitat type SVM bar plot
+
+```{r}
+type_summary <- habitat_model_data %>%
+  mutate(prob_forest = if ("prob_forest" %in% names(.)) prob_forest else 1 - prob_barren) %>%
+  group_by(type) %>%
+  summarise(
+    n = n(),
+    `Urchin Barren_mean`      = mean(prob_barren, na.rm = TRUE),
+    `Urchin Barren_se`        = sd(prob_barren, na.rm = TRUE) / sqrt(n()),
+    `Macrocystis Forest_mean` = mean(prob_forest, na.rm = TRUE),
+    `Macrocystis Forest_se`   = sd(prob_forest, na.rm = TRUE) / sqrt(n()),
+    .groups = "drop"
+  ) %>%
+  tidyr::pivot_longer(
+    cols = -c(type, n),
+    names_to  = c("predicted_as", ".value"),
+    names_sep = "_"
+  ) %>%
+  mutate(
+    predicted_as = factor(predicted_as, levels = HAB_LEVELS),
+    type_label   = factor(if_else(type == BARREN_LABEL,
+                                  "Urchin Barren", "Macrocystis Forest"),
+                          levels = HAB_LEVELS)
+  )
+
+dodge <- position_dodge(width = 0.7)
+hab_cols_long <- setNames(c("#F8766D", "#00BFC4"), HAB_LEVELS)
+
+hab_fill <- function(name = "Habitat Type") {
+  scale_fill_manual(
+    values = hab_cols_long,
+    labels = c("Urchin Barren"      = "Urchin Barren",
+               "Macrocystis Forest" = "*Macrocystis* Forest"),
+    name = name)
+}
+
+p_type <- ggplot(type_summary, aes(type_label, mean, fill = predicted_as)) +
+  geom_col(position = dodge, width = 0.65) +
+  geom_errorbar(aes(ymin = mean - se, ymax = mean + se),
+                position = dodge, width = 0.15, linewidth = LINE_W) +
+  geom_text(aes(label = sprintf("%.2f", mean)),
+            position = dodge, vjust = -0.8, size = TXT_GEOM) +
+  scale_x_discrete(labels = c(
+    "Macrocystis Forest" = "*Macrocystis* Forest",
+    "Urchin Barren"      = "Urchin Barren")) +
+  scale_y_continuous(limits = c(0, 1), expand = expansion(mult = c(0, 0.05))) +
+  labs(x = NULL, y = "Probability of assignment (SVM)") +
+  hab_fill("Predicted as") +
+  theme_urchin()
+
+p_type
+ggsave(file.path(FIG_DIR, "habitat_svm_p_type.pdf"), p_type,
+       width = 18.3, height = 9, units = "cm",
+       device = "pdf", useDingbats = FALSE)
+```
+
+```{r}
+# Per-class accuracy from the confusion matrix (row-normalized diagonal)
+acc_df <- tibble::tibble(
+  type_label = factor(c("Urchin Barren", "Macrocystis Forest"),
+                      levels = HAB_LEVELS),
+  accuracy   = diag(conf_rate)  # order matches rows of conf_mat: Barren, Macro_Forest
+)
+
+p_acc <- ggplot(acc_df, aes(type_label, accuracy, fill = type_label)) +
+  geom_col(width = 0.65) +
+  geom_text(aes(label = sprintf("%.2f", accuracy)),
+            vjust = -0.8, size = TXT_GEOM) +
+  scale_x_discrete(labels = c(
+    "Macrocystis Forest" = "*Macrocystis* Forest",
+    "Urchin Barren"      = "Urchin Barren")) +
+  scale_y_continuous(limits = c(0, 1),
+                     expand = expansion(mult = c(0, 0.05))) +
+  labs(x = NULL, y = "Classification accuracy (SVM)") +
+  hab_fill("Habitat Type") +
+  theme_urchin()
+
+p_acc
+ggsave(file.path(FIG_DIR, "fig_accuracy_by_type.pdf"), p_type,
+       width = 18.3, height = 9, units = "cm",
+       device = "pdf", useDingbats = FALSE)
+```
+
+Mean gradient score by site plot
+
+```{r}
+gradient_summary <- habitat_model_data %>%
+  group_by(site, type) %>%
+  summarise(mean_gradient = mean(prob_barren),
+            se_gradient   = sd(prob_barren) / sqrt(n()),
+            .groups = "drop") %>%
+  mutate(
+    site_label = tools::toTitleCase(gsub("_", " ", site)),
+    type_label = factor(if_else(type == BARREN_LABEL,
+                                "Urchin Barren", "Macrocystis Forest"),
+                        levels = HAB_LEVELS)
+  )
+
+p_site <- ggplot(gradient_summary,
+                 aes(reorder(site_label, mean_gradient), mean_gradient,
+                     fill = type_label)) +
+  geom_col(width = 0.7) +
+  geom_errorbar(aes(ymin = mean_gradient - se_gradient,
+                    ymax = mean_gradient + se_gradient),
+                width = 0.2, linewidth = 0.4) +
+  geom_text(aes(label = sprintf("%.2f", mean_gradient),
+                y = mean_gradient + se_gradient),
+            vjust = -0.6, size = 3, colour = "grey30") +
+  geom_hline(yintercept = 0.5, linetype = "dashed", colour = "grey40") +
+  scale_y_continuous(limits = c(0, 1), expand = expansion(mult = c(0, 0.05))) +
+  labs(x = "Site", y = "Mean gradient score (0 = forest \u2192 1 = barren)",
+       title = "Mean gradient score by site (SVM)") +
+  hab_fill("Site type") +
+  theme_urchin(angle_x = 30)
+
+p_site <- p_site +
+  labs(y = "Mean gradient score") +
+  scale_y_continuous(
+    limits = c(0, 1), expand = expansion(mult = c(0, 0.05)),
+    breaks = c(0, 0.25, 0.5, 0.75, 1),
+    labels = c("0.00\n(forest)", "0.25", "0.50", "0.75", "1.00\n(barren)")
+  )
+
+p_site
+
+ggsave(file.path(FIG_DIR, "fig_panelB_site.pdf"), p_site,
+       width = 18.3, height = 9, units = "cm",
+       device = "pdf", useDingbats = FALSE)
+```
+
+# Urchin activity SVMs
+
+Data description: Acoustics from three red urchins on different substrate/food types (CCA-covered rock, bare rock, bare rock with kelp), recorded at \~30 ft for 2 days each. The same 4 acoustic indices (see above) were computed in Kaleidoscope Pro. These indices were derived from the 0 m HydroMoth (source HydroMoth with the red sea urchins) while the urchins were grazing on the three substrate types.
+
+## 1. Individual substrate SVMs
+
+```{r}
+fit_urchin_svm <- function(csv_path, urchin_label, present_out, absent_out,
+                           seed = 123) {
+
+  raw <- read.csv(csv_path, stringsAsFactors = FALSE)
+
+  clean <- data.frame(
+    type = ifelse(trimws(raw$type) == urchin_label, present_out, absent_out),
+    aci  = as.numeric(raw$aci),
+    ndsi = as.numeric(raw$ndsi)
+  )
+  clean <- na.omit(clean)
+  clean$type <- factor(clean$type, levels = c(present_out, absent_out))
+
+  if (any(table(clean$type) == 0)) {
+    stop("No rows matched '", urchin_label, "' in ", basename(csv_path),
+         " — check the exact type string.")
+  }
+
+  cat("\n===", present_out, "===\n")
+  print(table(clean$type))
+  
+  model <- ksvm(type ~ aci + ndsi, data = clean,
+                kernel = SVM_KERNEL, kpar = list(sigma = SVM_SIGMA),
+                C = SVM_COST, prob.model = TRUE, scaled = TRUE)
+
+  cat("Kernel: RBF | C =", SVM_COST, "| sigma =", SVM_SIGMA, "\n")
+  cat("Support vectors:", model@nSV, "of", nrow(clean),
+      sprintf("(%.1f%%)\n", 100 * model@nSV / nrow(clean)))
+  
+  pred      <- predict(model, newdata = clean)
+  conf_mat  <- table(Actual = clean$type, Predicted = pred)
+  misclass  <- 1 - sum(diag(conf_mat)) / sum(conf_mat)
+
+  print(conf_mat)
+  cat("Misclassification rate:", round(misclass, 7), "\n")
+
+  set.seed(seed)
+  cv <- ksvm(type ~ aci + ndsi, data = clean,
+             kernel = SVM_KERNEL, kpar = list(sigma = SVM_SIGMA),
+             C = SVM_COST, cross = 5, scaled = TRUE)
+  cat("5-fold CV accuracy:", round(1 - cross(cv), 7), "\n")
+
+  list(model = model, data = clean, conf_mat = conf_mat,
+       misclass = misclass, cv_error = cross(cv))
+}
+```
+
+```{r}
+cca_svm  <- fit_urchin_svm(PATH_CCA,  "urchin_cca",
+                           "urchin_cca",        "no urchin_cca")
+rock_svm <- fit_urchin_svm(PATH_ROCK, "urchin_bare rock",
+                           "urchin_bare rock", "no_urchin_bare_rock")
+kelp_svm <- fit_urchin_svm(PATH_KELP, "urchin_kelp",
+                           "urchin_kelp",       "no urchin_kelp")
+```
+
+## 2. Multiclass Urchin SVMs
+
+```{r}
+build_multiclass_data <- function(sources) {
+  parts <- lapply(sources, function(s) {
+    raw <- read.csv(s$path, stringsAsFactors = FALSE)
+    raw_type <- trimws(raw$type)
+    data.frame(
+      type = ifelse(raw_type %in% names(s$relabel), s$relabel[raw_type], raw_type),
+      aci  = as.numeric(raw$aci),
+      ndsi = as.numeric(raw$ndsi)
+    )
+  })
+  clean <- na.omit(do.call(rbind, parts))
+  clean
+}
+
+fit_multiclass_svm <- function(clean, group_name, seed = 123) {
+  clean$type <- factor(clean$type)
+  cat("\n===", group_name, "===\n")
+  print(table(clean$type))
+
+  model <- ksvm(type ~ aci + ndsi, data = clean,
+                kernel = SVM_KERNEL, kpar = list(sigma = SVM_SIGMA),
+                C = SVM_COST, prob.model = TRUE, scaled = TRUE)
+  cat("Kernel: RBF | C =", SVM_COST, "| sigma =", SVM_SIGMA, "\n")
+  cat("Support vectors:", model@nSV, "of", nrow(clean),
+      sprintf("(%.1f%%)\n", 100 * model@nSV / nrow(clean)))
+
+  pred     <- predict(model, newdata = clean)
+  conf_mat <- table(Actual = clean$type, Predicted = pred)
+  misclass <- 1 - sum(diag(conf_mat)) / sum(conf_mat)
+  print(conf_mat)
+  cat("Misclassification rate:", round(misclass, 7), "\n")
+
+  set.seed(seed)
+  cv <- ksvm(type ~ aci + ndsi, data = clean,
+             kernel = SVM_KERNEL, kpar = list(sigma = SVM_SIGMA),
+             C = SVM_COST, cross = 5, scaled = TRUE)
+  cat("5-fold CV accuracy:", round(1 - cross(cv), 7), "\n")
+
+  list(model = model, data = clean, conf_mat = conf_mat,
+       misclass = misclass, cv_error = cross(cv))
+}
+```
+
+```{r}
+three_class_data <- build_multiclass_data(
+  sources = list(
+    list(path = PATH_CCA,  relabel = c(
+      "urchin_cca"    = "urchin_hard",
+      "no urchin_cca" = "no_urchin"
+    )),
+    list(path = PATH_ROCK, relabel = c(
+      "urchin_bare rock"    = "urchin_hard",
+      "no urchin_bare rock" = "no_urchin"
+    )),
+    list(path = PATH_KELP, relabel = c(
+      "urchin_kelp"    = "urchin_kelp",
+      "no urchin_kelp" = "no_urchin"
+    ))
+  )
+)
+
+three_class_svm <- fit_multiclass_svm(three_class_data, "3-class: no_urchin vs urchin_hard vs urchin_kelp")
+```
+
+```{r}
+urchin_only <- subset(three_class_data, type %in% c("urchin_hard", "urchin_kelp"))
+urchin_only$type <- factor(urchin_only$type)
+
+urchin_substrate_svm <- fit_multiclass_svm(urchin_only, "urchin-only: hard vs kelp substrate signature")
+```
+
+```{r}
+fit_weighted_svm <- function(clean, group_name, seed = 123) {
+  clean$type <- factor(clean$type)
+  cat("\n===", group_name, "(class-weighted) ===\n")
+  print(table(clean$type))
+
+  # inverse-frequency weights so minority class isn't ignored
+  counts <- table(clean$type)
+  weights <- as.list(sum(counts) / (length(counts) * counts))
+  names(weights) <- names(counts)
+  cat("Class weights:", paste(names(weights), round(unlist(weights), 3), sep = "=", collapse = ", "), "\n")
+
+  model <- ksvm(type ~ aci + ndsi, data = clean,
+                kernel = SVM_KERNEL, kpar = list(sigma = SVM_SIGMA),
+                C = SVM_COST, prob.model = TRUE, scaled = TRUE,
+                class.weights = unlist(weights))
+
+  pred     <- predict(model, newdata = clean)
+  conf_mat <- table(Actual = clean$type, Predicted = pred)
+  misclass <- 1 - sum(diag(conf_mat)) / sum(conf_mat)
+  print(conf_mat)
+  cat("Misclassification rate:", round(misclass, 7), "\n")
+
+  set.seed(seed)
+  cv <- ksvm(type ~ aci + ndsi, data = clean,
+             kernel = SVM_KERNEL, kpar = list(sigma = SVM_SIGMA),
+             C = SVM_COST, cross = 5, scaled = TRUE,
+             class.weights = unlist(weights))
+  cat("CV accuracy:", round(1 - cross(cv), 7), "\n")
+
+  list(model = model, conf_mat = conf_mat, misclass = misclass, cv_error = cross(cv))
+}
+
+urchin_substrate_weighted <- fit_weighted_svm(urchin_only, "urchin-only: hard vs kelp (weighted)")
+```
+
+```{r}
+hard_rows <- urchin_only[urchin_only$type == "urchin_hard", ]
+kelp_rows <- urchin_only[urchin_only$type == "urchin_kelp", ]
+
+for (s in c(1, 2, 3, 4, 5)) {
+  set.seed(s)
+  hard_balanced <- hard_rows[sample(nrow(hard_rows), nrow(kelp_rows)), ]
+  bd <- rbind(hard_balanced, kelp_rows)
+  bd$type <- factor(bd$type)
+  cat("\n--- seed", s, "---\n")
+  print(table(bd$type))
+  m <- ksvm(type ~ aci + ndsi, data = bd, kernel = SVM_KERNEL,
+            kpar = list(sigma = SVM_SIGMA), C = SVM_COST, cross = 5, scaled = TRUE)
+  cat("CV accuracy:", round(1 - cross(m), 4), "\n")
+}
+```
+
+```{r}
+accs <- numeric(50)
+for (i in 1:50) {
+  set.seed(i)
+  hard_balanced <- hard_rows[sample(nrow(hard_rows), nrow(kelp_rows)), ]
+  bd <- rbind(hard_balanced, kelp_rows)
+  bd$type <- factor(bd$type)
+  m <- ksvm(type ~ aci + ndsi, data = bd, kernel = SVM_KERNEL,
+            kpar = list(sigma = SVM_SIGMA), C = SVM_COST, cross = 5, scaled = TRUE)
+  accs[i] <- 1 - cross(m)
+}
+cat("Mean CV accuracy:", round(mean(accs), 4), "\n")
+cat("SD:", round(sd(accs), 4), "\n")
+cat("Range:", round(range(accs), 4), "\n")
+```
+
+```{r}
+three_class_data$type <- factor(three_class_data$type)
+str(three_class_data)  # confirm type is now Factor w/ 3 levels
+```
+
+```{r}
+cost_grid  <- seq(0.1, 5, length.out = 10)
+gamma_grid <- seq(0.01, 0.5, length.out = 10)
+
+results <- expand.grid(C = cost_grid, sigma = gamma_grid)
+results$misclass <- NA_real_
+
+for (i in 1:nrow(results)) {
+  m <- tryCatch(
+    ksvm(type ~ aci + ndsi, data = three_class_data,
+         kernel = "rbfdot", kpar = list(sigma = results$sigma[i]),
+         C = results$C[i], scaled = TRUE),
+    error = function(e) NULL
+  )
+  if (!is.null(m)) {
+    pred <- predict(m, newdata = three_class_data)
+    results$misclass[i] <- 1 - sum(pred == three_class_data$type) / nrow(three_class_data)
+  }
+}
+
+best <- results[which.min(results$misclass), ]
+print(best)
+```
+
+```{r}
+two_class_data <- build_multiclass_data(
+  sources = list(
+    list(path = PATH_CCA,  relabel = c(
+      "urchin_cca"    = "urchin",
+      "no urchin_cca" = "no_urchin"
+    )),
+    list(path = PATH_ROCK, relabel = c(
+      "urchin_bare rock"    = "urchin",
+      "no urchin_bare rock" = "no_urchin"
+    )),
+    list(path = PATH_KELP, relabel = c(
+      "urchin_kelp"    = "urchin",
+      "no urchin_kelp" = "no_urchin"
+    ))
+  )
+)
+
+two_class_data$type <- factor(two_class_data$type)
+dim(two_class_data)          # should be 72 x 3
+table(two_class_data$type)   # NO_URCHIN=36, URCHIN=36
+```
+
+```{r}
+cost_grid  <- seq(0.1, 5, length.out = 10)
+gamma_grid <- seq(0.01, 0.5, length.out = 10)
+
+results_2c <- expand.grid(C = cost_grid, sigma = gamma_grid)
+results_2c$misclass <- NA_real_
+
+for (i in 1:nrow(results_2c)) {
+  m <- tryCatch(
+    ksvm(type ~ aci + ndsi, data = two_class_data,
+         kernel = "rbfdot", kpar = list(sigma = results_2c$sigma[i]),
+         C = results_2c$C[i], scaled = TRUE),
+    error = function(e) NULL
+  )
+  if (!is.null(m)) {
+    pred <- predict(m, newdata = two_class_data)
+    results_2c$misclass[i] <- 1 - sum(pred == two_class_data$type) / nrow(two_class_data)
+  }
+}
+
+best_2c <- results_2c[which.min(results_2c$misclass), ]
+print(best_2c)
+```
+
+```{r}
+best_2c_model <- ksvm(type ~ aci + ndsi, data = two_class_data,
+                       kernel = "rbfdot", kpar = list(sigma = best_2c$sigma),
+                       C = best_2c$C, prob.model = TRUE, scaled = TRUE)
+
+cat("Support vectors:", best_2c_model@nSV, "of", nrow(two_class_data),
+    sprintf("(%.1f%%)\n", 100 * best_2c_model@nSV / nrow(two_class_data)))
+
+pred_2c <- predict(best_2c_model, newdata = two_class_data)
+conf_mat_2c <- table(Actual = two_class_data$type, Predicted = pred_2c)
+print(conf_mat_2c)
+
+misclass_2c <- 1 - sum(diag(conf_mat_2c)) / sum(conf_mat_2c)
+cat("Training misclassification rate:", round(misclass_2c, 4), "\n")
+
+set.seed(123)
+cv_2c <- ksvm(type ~ aci + ndsi, data = two_class_data,
+              kernel = "rbfdot", kpar = list(sigma = best_2c$sigma),
+              C = best_2c$C, cross = 5, scaled = TRUE)
+cat("5-fold CV accuracy:", round(1 - cross(cv_2c), 4), "\n")
+```
+
+```{r}
+# Predict the 2-class SVM onto every habitat row.
+newdata_full <- data.frame(
+  aci  = as.numeric(habitat_model_data$aci),
+  ndsi = as.numeric(habitat_model_data$ndsi)
+)
+stopifnot(!anyNA(newdata_full))
+
+# predicted probability of "URCHIN" class
+urchin_2c_prob <- predict(best_2c_model, newdata_full, type = "probabilities")[
+  , levels(two_class_data$type)[levels(two_class_data$type) == "urchin"]
+]
+
+stopifnot(length(urchin_2c_prob) == nrow(habitat_model_data), !anyNA(urchin_2c_prob))
+
+habitat_model_data$urchin_2c_prob <- urchin_2c_prob
+
+# sanity check: higher score should mean more urchin-like acoustics.
+# Compare against your existing PC1 (or against known urchin sites) if available.
+cat("\nSummary of urchin_2c_prob:\n")
+print(summary(habitat_model_data$urchin_2c_prob))
+
+# if you already have urchin_pc1 for comparison:
+if ("urchin_pc1" %in% names(habitat_model_data)) {
+  cor_check <- cor(habitat_model_data$urchin_2c_prob, habitat_model_data$urchin_pc1)
+  cat("\ncor(urchin_2c_prob, urchin_pc1) =", round(cor_check, 4), "\n")
+}
+```
+
+```{r}
+capitalize_each_word <- function(x) {
+  words <- strsplit(x, "_")
+  sapply(words, function(w) paste(toupper(substring(w, 1, 1)), substring(w, 2), sep = "", collapse = "_"))
+}
+
+# per-site mean and SE of the 2-class urchin probability
+site_2c <- habitat_model_data %>%
+  group_by(site) %>%
+  summarise(true_type    = first(type),
+            mean_2c_prob = mean(urchin_2c_prob, na.rm = TRUE),
+            se_2c_prob   = sd(urchin_2c_prob, na.rm = TRUE) / sqrt(n()),
+            .groups = "drop") %>%
+  mutate(site_label = factor(capitalize_each_word(as.character(site)), levels = SITE_ORDER),
+         type_label = factor(
+           if_else(true_type == "Macro_Forest", "Macrocystis Forest", "Urchin Barren"),
+           levels = c("Macrocystis Forest", "Urchin Barren")))
+stopifnot(!anyNA(site_2c$site_label))
+
+# habitat-level mean of site means (+/- SE across sites)
+pc1_by_type_2c <- site_2c %>%
+  group_by(type_label) %>%
+  summarise(prob_mean = mean(mean_2c_prob, na.rm = TRUE),
+            prob_se   = sd(mean_2c_prob, na.rm = TRUE) / sqrt(n()),
+            .groups = "drop")
+pc1_by_site_2c <- site_2c
+```
+
+```{r}
+# by type
+p_2c_type <- ggplot(pc1_by_type_2c, aes(type_label, prob_mean, fill = type_label)) +
+  geom_col(width = 0.65) +
+  geom_errorbar(aes(ymin = prob_mean - prob_se, ymax = prob_mean + prob_se),
+                width = 0.15, linewidth = 0.4) +
+  geom_hline(yintercept = 0.5, colour = "grey40", linewidth = 0.3) +
+  geom_label(aes(label = sprintf("%.2f", prob_mean), y = prob_mean),
+             size = 3.3, colour = "grey20", fill = "white",
+             label.size = 0, label.padding = unit(0.1, "lines")) +
+  scale_x_discrete(labels = c(
+    "Macrocystis Forest" = "*Macrocystis* Forest",
+    "Urchin Barren"      = "Urchin Barren")) +
+  scale_y_continuous(limits = c(0, 1), expand = expansion(mult = c(0.08, 0.08))) +
+  labs(x = NULL, y = "Mean predicted urchin probability\n(2-class SVM)") +
+  hab_fill() + guides(fill = "none") +
+  theme_urchin()
+
+p_2c_site <- ggplot(pc1_by_site_2c, aes(site_label, mean_2c_prob, fill = type_label)) +
+  geom_col(width = 0.7) +
+  geom_errorbar(aes(ymin = mean_2c_prob - se_2c_prob, ymax = mean_2c_prob + se_2c_prob),
+                width = 0.15, linewidth = 0.4) +
+  geom_hline(yintercept = 0.5, colour = "grey40", linewidth = 0.3) +
+  geom_text(aes(label = sprintf("%.2f", mean_2c_prob),
+                vjust = ifelse(mean_2c_prob >= 0.5, -0.5, 1.3)),
+            size = 3, colour = "grey40") +
+  scale_y_continuous(limits = c(0, 1), expand = expansion(mult = c(0.08, 0.08))) +
+  labs(x = "Site", y = "Mean predicted urchin probability (2-class SVM)") +
+  hab_fill("Site type") +
+  theme_urchin(angle_x = 30)
+
+p_2c_type
+p_2c_site
+```
+
+```{r}
+pc1_df2 <- habitat_model_data %>%
+  select(urchin_2c_prob, prob_barren, type, site)
+
+lm_2c <- lm(prob_barren ~ urchin_2c_prob, data = pc1_df2)
+
+r2   <- summary(lm_2c)$r.squared
+pval <- summary(lm_2c)$coefficients[2, 4]
+plab <- if (pval < 2e-16) "P < 2e-16" else paste0("P = ", format(pval, digits = 2))
+
+svm2c_vs_svm <- ggplot(pc1_df2, aes(urchin_2c_prob, prob_barren)) +
+  geom_point(alpha = 0.10, size = 0.5, colour = "grey40") +
+  geom_smooth(method = "lm", colour = "#648FFF", se = FALSE, linewidth = 1) +
+  annotate("text", x = -Inf, y = Inf,
+           label = paste0("R\u00B2 = ", round(r2, 3), ", ", plab),
+           hjust = -0.1, vjust = 1.5, size = 4.5) +
+  scale_x_continuous(limits = c(0, 1)) +
+  scale_y_continuous(limits = c(0, 1)) +
+  theme_classic() +
+  labs(x = "Predicted urchin probability (2-class SVM)",
+       y = "Probability of assignment as urchin barrens (SVM)")
+
+```
+
+```{r}
+best_model <- ksvm(type ~ aci + ndsi, data = three_class_data,
+                    kernel = "rbfdot", kpar = list(sigma = best$sigma),
+                    C = best$C, prob.model = TRUE, scaled = TRUE)
+
+cat("Support vectors:", best_model@nSV, "of", nrow(three_class_data),
+    sprintf("(%.1f%%)\n", 100 * best_model@nSV / nrow(three_class_data)))
+
+pred <- predict(best_model, newdata = three_class_data)
+conf_mat <- table(Actual = three_class_data$type, Predicted = pred)
+print(conf_mat)
+
+misclass <- 1 - sum(diag(conf_mat)) / sum(conf_mat)
+cat("Training misclassification rate:", round(misclass, 4), "\n")
+
+# now the honest check: cross-validated performance
+set.seed(123)
+cv_model <- ksvm(type ~ aci + ndsi, data = three_class_data,
+                  kernel = "rbfdot", kpar = list(sigma = best$sigma),
+                  C = best$C, cross = 5, scaled = TRUE)
+cat("5-fold CV accuracy:", round(1 - cross(cv_model), 4), "\n")
+```
+
+```{r}
+five_class_data <- build_multiclass_data(
+  sources = list(
+    list(path = PATH_CCA,  relabel = c(
+      "urchin_cca"    = "urchin_cca",
+      "no urchin_cca" = "no_urchin"
+    )),
+    list(path = PATH_ROCK, relabel = c(
+      "urchin_bare rock"    = "urchin_bare rock",
+      "no urchin_bare rock" = "no_urchin"
+    )),
+    list(path = PATH_KELP, relabel = c(
+      "urchin_kelp"    = "urchin_kelp",
+      "no urchin_kelp" = "no_urchin"
+    ))
+  )
+)
+
+five_class_data$type <- factor(five_class_data$type)
+dim(five_class_data)          # should be 72 x 3
+table(five_class_data$type)   # NO_URCHIN=36, URCHIN_CCA=12, URCHINS_BARE_ROCK=12, URCHIN_KELP=12
+```
+
+```{r}
+cost_grid  <- seq(0.1, 5, length.out = 10)
+gamma_grid <- seq(0.01, 0.5, length.out = 10)
+
+results5 <- expand.grid(C = cost_grid, sigma = gamma_grid)
+results5$misclass <- NA_real_
+
+for (i in 1:nrow(results5)) {
+  m <- tryCatch(
+    ksvm(type ~ aci + ndsi, data = five_class_data,
+         kernel = "rbfdot", kpar = list(sigma = results5$sigma[i]),
+         C = results5$C[i], scaled = TRUE),
+    error = function(e) NULL
+  )
+  if (!is.null(m)) {
+    pred <- predict(m, newdata = five_class_data)
+    results5$misclass[i] <- 1 - sum(pred == five_class_data$type) / nrow(five_class_data)
+  }
+}
+
+best5 <- results5[which.min(results5$misclass), ]
+print(best5)
+```
+
+```{r}
+best5_model <- ksvm(type ~ aci + ndsi, data = five_class_data,
+                     kernel = "rbfdot", kpar = list(sigma = best5$sigma),
+                     C = best5$C, prob.model = TRUE, scaled = TRUE)
+
+cat("Support vectors:", best5_model@nSV, "of", nrow(five_class_data),
+    sprintf("(%.1f%%)\n", 100 * best5_model@nSV / nrow(five_class_data)))
+
+pred5 <- predict(best5_model, newdata = five_class_data)
+conf_mat5 <- table(Actual = five_class_data$type, Predicted = pred5)
+print(conf_mat5)
+
+misclass5 <- 1 - sum(diag(conf_mat5)) / sum(conf_mat5)
+cat("Training misclassification rate:", round(misclass5, 4), "\n")
+
+set.seed(123)
+cv5 <- ksvm(type ~ aci + ndsi, data = five_class_data,
+            kernel = "rbfdot", kpar = list(sigma = best5$sigma),
+            C = best5$C, cross = 5, scaled = TRUE)
+cat("5-fold CV accuracy:", round(1 - cross(cv5), 4), "\n")
+```
+
+## 3. Urchin SVM comparison
+
+```{r}
+data.frame(
+  substrate = c("CCA", "Bare rock", "Kelp"),
+  n         = c(nrow(cca_svm$data), nrow(rock_svm$data), nrow(kelp_svm$data)),
+  misclass  = round(c(cca_svm$misclass, rock_svm$misclass, kelp_svm$misclass), 4),
+  cv_error  = round(c(cca_svm$cv_error, rock_svm$cv_error, kelp_svm$cv_error), 4)
+)
+```
+
+```{r}
+aggregate(cbind(aci, ndsi) ~ type, data = five_class_data, FUN = mean)
+```
+
+```{r}
+eating_data <- build_multiclass_data(
+  sources = list(
+    list(path = PATH_CCA,  relabel = c(
+      "urchin_cca"    = "urchin_eating",
+      "no urchin_cca" = "no_urchin"
+    )),
+    list(path = PATH_ROCK, relabel = c(
+      "urchin_bare rock"    = "urchin_bare rock",
+      "no urchin_bare rock" = "no_urchin"
+    )),
+    list(path = PATH_KELP, relabel = c(
+      "urchin_kelp"    = "urchin_eating",
+      "no urchin_kelp" = "no_urchin"
+    ))
+  )
+)
+
+eating_data$type <- factor(eating_data$type)
+dim(eating_data)          # should be 72 x 3
+table(eating_data$type)   # NO_URCHIN=36, URCHIN_EATING=24, URCHIN_BARE_ROCK=12
+```
+
+```{r}
+cost_grid  <- seq(0.1, 5, length.out = 10)
+gamma_grid <- seq(0.01, 0.5, length.out = 10)
+
+results_eat <- expand.grid(C = cost_grid, sigma = gamma_grid)
+results_eat$misclass <- NA_real_
+
+for (i in 1:nrow(results_eat)) {
+  m <- tryCatch(
+    ksvm(type ~ aci + ndsi, data = eating_data,
+         kernel = "rbfdot", kpar = list(sigma = results_eat$sigma[i]),
+         C = results_eat$C[i], scaled = TRUE),
+    error = function(e) NULL
+  )
+  if (!is.null(m)) {
+    pred <- predict(m, newdata = eating_data)
+    results_eat$misclass[i] <- 1 - sum(pred == eating_data$type) / nrow(eating_data)
+  }
+}
+
+best_eat <- results_eat[which.min(results_eat$misclass), ]
+print(best_eat)
+```
+
+```{r}
+best_eat_model <- ksvm(type ~ aci + ndsi, data = eating_data,
+                        kernel = "rbfdot", kpar = list(sigma = best_eat$sigma),
+                        C = best_eat$C, prob.model = TRUE, scaled = TRUE)
+
+cat("Support vectors:", best_eat_model@nSV, "of", nrow(eating_data),
+    sprintf("(%.1f%%)\n", 100 * best_eat_model@nSV / nrow(eating_data)))
+
+pred_eat <- predict(best_eat_model, newdata = eating_data)
+conf_mat_eat <- table(Actual = eating_data$type, Predicted = pred_eat)
+print(conf_mat_eat)
+
+misclass_eat <- 1 - sum(diag(conf_mat_eat)) / sum(conf_mat_eat)
+cat("Training misclassification rate:", round(misclass_eat, 4), "\n")
+
+set.seed(123)
+cv_eat <- ksvm(type ~ aci + ndsi, data = eating_data,
+               kernel = "rbfdot", kpar = list(sigma = best_eat$sigma),
+               C = best_eat$C, cross = 5, scaled = TRUE)
+cat("5-fold CV accuracy:", round(1 - cross(cv_eat), 4), "\n")
+```
+
+Urchin SVM response profiles
+
+```{r}
+#| fig-height: 4
+
+make_urchin_profile <- function(fit, title) {
+  g <- expand.grid(
+    aci  = seq(min(fit$data$aci),  max(fit$data$aci),  length.out = 200),
+    ndsi = seq(min(fit$data$ndsi), max(fit$data$ndsi), length.out = 200)
+  )
+  g$pred_class <- predict(fit$model, newdata = g)
+
+  lv <- levels(fit$data$type)
+  ggplot(g, aes(ndsi, aci, fill = pred_class)) +
+    geom_raster(interpolate = TRUE, alpha = 0.75) +
+    geom_point(data = fit$data, aes(ndsi, aci, shape = type),
+               inherit.aes = FALSE, size = 2) +
+    scale_fill_manual(values = setNames(c("#F4CCCC", "#C9DAF8"), lv),
+                      name = "Predicted") +
+    scale_shape_manual(values = setNames(c(16, 17), lv), name = "Actual") +
+    labs(x = "NDSI", y = "ACI", title = title) +
+    theme_bw(base_size = 11)
+}
+
+make_urchin_profile(cca_svm,  "CCA")
+make_urchin_profile(rock_svm, "Bare rock")
+make_urchin_profile(kelp_svm, "Kelp")
+```
+
+# Urchin PC1 (Combined Urchin Index, CUI)
+
+## 1. Computing PCA
+
+```{r}
+orient_pc1 <- function(pca, prob_df) {
+  scores      <- pca$x[, "PC1"]
+  mean_urchin <- rowMeans(prob_df)
+  if (cor(scores, mean_urchin) < 0) {
+    scores          <- -scores
+    pca$rotation[, "PC1"] <- -pca$rotation[, "PC1"]   # keep loadings consistent
+  }
+  list(scores = scores, rotation = pca$rotation[, "PC1"])
+}
+```
+
+```{r}
+# Predict the three urchin SVMs onto every habitat row.
+# newdata is built ONCE so all three models see identical input.
+newdata_full <- data.frame(
+  aci  = as.numeric(habitat_model_data$aci),
+  ndsi = as.numeric(habitat_model_data$ndsi)
+)
+stopifnot(!anyNA(newdata_full))
+
+urchin_prob_df <- data.frame(
+  cca_prob  = predict(cca_svm$model,  newdata_full, type = "probabilities")[, levels(cca_svm$data$type)[1]],
+  rock_prob = predict(rock_svm$model, newdata_full, type = "probabilities")[, levels(rock_svm$data$type)[1]],
+  kelp_prob = predict(kelp_svm$model, newdata_full, type = "probabilities")[, levels(kelp_svm$data$type)[1]]
+)
+stopifnot(nrow(urchin_prob_df) == nrow(habitat_model_data), !anyNA(urchin_prob_df))
+
+urchin_pca <- prcomp(urchin_prob_df, scale. = TRUE)
+print(summary(urchin_pca))
+cat("\nRaw PC1 loadings (sign arbitrary):\n")
+print(urchin_pca$rotation[, "PC1"])
+
+oriented <- orient_pc1(urchin_pca, urchin_prob_df)
+habitat_model_data$urchin_pc1 <- oriented$scores
+
+cat("\nOriented PC1 loadings:\n")
+print(oriented$rotation)
+
+# HARD CHECK: higher PC1 must mean more urchin. If this fails, stop.
+sign_check <- cor(habitat_model_data$urchin_pc1, urchin_prob_df$cca_prob)
+cat("\ncor(urchin_pc1, cca_prob) =", round(sign_check, 4), "\n")
+stopifnot(sign_check > 0.5)
+```
+
+Urchin prob correlations
+
+```{r}
+print(round(cor(urchin_prob_df), 4))
+cat("\nPC1 vs simple rowMeans, r =",
+    round(cor(habitat_model_data$urchin_pc1, rowMeans(scale(urchin_prob_df))), 4), "\n")
+```
+
+Urchin PC1 probs
+
+```{r}
+#| fig-height: 3.5
+
+urchin_prob_df %>%
+  mutate(pc1 = habitat_model_data$urchin_pc1) %>%
+  pivot_longer(c(cca_prob, rock_prob, kelp_prob),
+               names_to = "SVM", values_to = "Probability") %>%
+  ggplot(aes(Probability, pc1)) +
+  geom_point(alpha = 0.15, size = 0.5, colour = "steelblue") +
+  geom_smooth(method = "lm", colour = "red", se = FALSE) +
+  facet_wrap(~ SVM, scales = "free_x") +
+  theme_classic() +
+  labs(x = "SVM probability", y = "Urchin PC1 (higher = more urchin)")
+```
+
+```{r}
+range(habitat_model_data$urchin_pc1, na.rm = TRUE)
+```
+
+## 2. PC1 binary and site level plots
+
+```{r}
+site_data <- habitat_model_data %>%
+  group_by(site) %>%
+  summarise(mean_prob = mean(prob_barren, na.rm = TRUE),
+            mean_pc1  = mean(urchin_pc1,  na.rm = TRUE),
+            true_type = first(type),
+            n_obs     = n(),
+            .groups = "drop") %>%
+  mutate(join_key   = tolower(site),
+         site_label = factor(site, levels = tolower(SITE_ORDER),
+                             labels = tools::toTitleCase(gsub("_", " ", SITE_ORDER)))) %>%
+  left_join(dplyr::select(eco_data, -site), by = "join_key")
+
+if (anyNA(site_data$red_urchin_density)) {
+  warning("Join left NAs in red_urchin_density. Site keys:\n",
+          paste(setdiff(site_data$join_key, eco_data$join_key), collapse = ", "))
+}
+
+print(site_data[, c("site", "true_type", "mean_prob", "mean_pc1",
+                    "red_urchin_density")])
+
+# add the 2-class SVM site means built above
+site_data <- site_data %>%
+  left_join(dplyr::select(site_2c, site, mean_2c_prob), by = "site")
+```
+
+```{r}
+# summaries
+pc1_by_type <- site_data %>%
+  mutate(type_label = factor(
+    if_else(true_type == "Macro_Forest", "Macrocystis Forest", "Urchin Barren"),
+    levels = c("Macrocystis Forest", "Urchin Barren"))) %>%
+  group_by(type_label) %>%
+  summarise(pc1_mean = mean(mean_pc1, na.rm = TRUE),
+            pc1_se   = sd(mean_pc1, na.rm = TRUE) / sqrt(n()),
+            .groups = "drop")
+
+site_se <- habitat_model_data %>%
+  group_by(site) %>%
+  summarise(
+    n      = n(),
+    se_pc1 = sd(urchin_pc1, na.rm = TRUE) / sqrt(n()),
+    .groups = "drop"
+  )
+
+pc1_by_site <- site_data %>%
+  left_join(site_se, by = "site") %>%
+  mutate(type_label = factor(
+           if_else(true_type == "Macro_Forest", "Macrocystis Forest", "Urchin Barren"),
+           levels = c("Macrocystis Forest", "Urchin Barren")))
+
+stopifnot(!anyNA(pc1_by_site$site_label))
+
+
+# by type
+p_pc1_type <- ggplot(pc1_by_type, aes(type_label, pc1_mean, fill = type_label)) +
+  geom_col(width = 0.65) +
+  geom_errorbar(aes(ymin = pc1_mean - pc1_se, ymax = pc1_mean + pc1_se),
+                width = 0.15, linewidth = 0.4) +
+  geom_hline(yintercept = 0, colour = "grey40", linewidth = 0.3) +
+  geom_label(aes(label = sprintf("%.2f", pc1_mean),
+                 y = pc1_mean),                          # <- at the bar edge
+             size = 3.3, colour = "grey20", fill = "white",
+             label.size = 0, label.padding = unit(0.1, "lines")) +
+  scale_x_discrete(labels = c(
+    "Macrocystis Forest" = "*Macrocystis* Forest",
+    "Urchin Barren"      = "Urchin Barren")) +
+  scale_y_continuous(expand = expansion(mult = c(0.08, 0.08))) +
+  labs(x = NULL, y = "Mean urchin PC1\n(higher = more urchin noise)") +
+  hab_fill() + guides(fill = "none") +
+  theme_urchin()
+
+p_pc1_type
+
+# by site
+p_pc1_site_final <- ggplot(pc1_by_site, aes(site_label, mean_pc1, fill = type_label)) +
+  geom_col(width = 0.7) +
+  geom_errorbar(aes(ymin = mean_pc1 - se_pc1, ymax = mean_pc1 + se_pc1),
+                width = 0.15, linewidth = 0.4) +
+  geom_hline(yintercept = 0, colour = "grey40", linewidth = 0.3) +
+  geom_text(aes(label = sprintf("%.2f", mean_pc1),
+                vjust = ifelse(mean_pc1 >= 0, -0.5, 1.3)),
+            size = 3, colour = "grey40") +
+  scale_y_continuous(expand = expansion(mult = c(0.08, 0.08))) +
+  labs(x = "Site", y = "Mean urchin PC1") +
+  hab_fill("Site type") +
+  theme_urchin(angle_x = 30)
+
+p_pc1_type; p_pc1_site_final
+```
+
+```{r}
+habitat_model_data %>%
+  group_by(site) %>%  
+  summarise(n = n(),
+            mean = mean(urchin_pc1, na.rm = TRUE),
+            sd = sd(urchin_pc1, na.rm = TRUE),
+            min = min(urchin_pc1, na.rm = TRUE),
+            max = max(urchin_pc1, na.rm = TRUE))
+
+ggplot(habitat_model_data, aes(site, urchin_pc1, fill = type)) +
+  geom_violin(alpha = 0.6) +
+  stat_summary(fun = mean, geom = "point")
+
+habitat_model_data %>%
+  group_by(site) %>%
+  summarise(prop_at_cap = mean(urchin_pc1 > 1.7, na.rm = TRUE),
+            prop_at_floor = mean(urchin_pc1 < -4, na.rm = TRUE))
+```
+
+```{r}
+# setup matching dimensions
+PANEL_H <- unit(3, "in")   # 3 inches tall
+WIDTH_type <- unit(3.2, "in") # type width
+WIDTH_SITE <- unit(4.0, "in") # site width
+
+
+# panel sizes
+
+# type Panels (width = 3.2)
+p_type_fx <- set_panel_size(
+  p_type + labs(title = NULL) + theme(axis.text.x = element_markdown()), 
+  height = PANEL_H, width = WIDTH_type
+)
+
+p_pc1_type_fx <- set_panel_size(
+  p_pc1_type + labs(title = NULL), 
+  height = PANEL_H, width = WIDTH_type
+)
+
+# site Panels (width = 4.0)
+p_site_fx <- set_panel_size(
+  p_site + labs(title = NULL), 
+  height = PANEL_H, width = WIDTH_SITE
+)
+
+p_pc1_site_fx <- set_panel_size(
+  p_pc1_site_final + labs(title = NULL), 
+  height = PANEL_H, width = WIDTH_SITE
+)
+
+
+
+# save helper function
+save_fixed_gtable <- function(filename, gtable_obj, dir = FIG_DIR) {
+  dir.create(dir, showWarnings = FALSE, recursive = TRUE)
+  pdf(file.path(dir, filename),
+      width  = convertWidth(sum(gtable_obj$widths),   "in", valueOnly = TRUE),
+      height = convertHeight(sum(gtable_obj$heights), "in", valueOnly = TRUE),
+      useDingbats = FALSE)
+  on.exit(dev.off(), add = TRUE)
+  grid::grid.draw(gtable_obj)
+}
+
+# save to disk
+save_fixed_gtable("fig_panelA_type.pdf",     p_type_fx)
+save_fixed_gtable("fig_panelB_site.pdf",     p_site_fx)
+save_fixed_gtable("fig_panelC_pc1_type.pdf", p_pc1_type_fx)
+save_fixed_gtable("fig_panelD_pc1_site.pdf", p_pc1_site_fx)
+```
+
+# PC1 vs habitat probability
+
+```{r}
+pc1_df <- habitat_model_data %>%
+  select(pc1 = urchin_pc1, prob_barren, type, site)
+
+lm_pc1 <- lm(prob_barren ~ pc1, data = pc1_df)
+print(summary(lm_pc1))
+
+cat("\nResidual autocorrelation\n")
+print(acf(residuals(lm_pc1), lag.max = 20, plot = FALSE)$acf[1:10])
+fit <- lm(prob_barren ~ pc1, data = pc1_df)
+f <- summary(fit)$fstatistic
+sprintf("F(%d, %d) = %.2f", f["numdf"], f["dendf"], f["value"])
+```
+
+PC1 vs Barren plot
+
+```{r}
+r2   <- summary(lm_pc1)$r.squared
+pval <- summary(lm_pc1)$coefficients[2, 4]
+plab <- if (pval < 2e-16) "P < 2e-16" else paste0("P = ", format(pval, digits = 2))
+
+pc1vssvm <- ggplot(pc1_df, aes(pc1, prob_barren)) +
+  geom_point(alpha = 0.10, size = 0.4, colour = "grey40") +   # show the scatter
+  geom_smooth(method = "lm", colour = "#648FFF", se = FALSE, linewidth = 0.6) +
+  annotate("text", x = -Inf, y = Inf,
+           label = paste0("R\u00B2 = ", round(r2, 3), ", ", plab),
+           hjust = -0.1, vjust = 1.5,
+           size = 8 / .pt,                 # annotate size is in mm, so convert from pt
+           family = "Helvetica") +         
+  scale_y_continuous(limits = c(0, 1)) +   # probability cannot leave [0,1]
+  theme_classic(base_size = 9, base_family = "Helvetica") +
+  theme(
+    axis.title = element_text(size = 9),
+    axis.text  = element_text(size = 8),
+    axis.line  = element_line(linewidth = 0.3),
+    axis.ticks = element_line(linewidth = 0.3)
+  ) +
+  labs(x = "Urchin PC1 (higher = more urchin noise)",
+       y = "Probability of assignment as urchin barrens (SVM)")
+
+pc1vssvm
+
+ggsave(file.path(FIG_DIR, "pc1_vs_svm.pdf"), pc1vssvm,
+       width = 18.3, height = 9, units = "cm",
+       device = "pdf", useDingbats = FALSE)
+```
+
+# Urchin PC1 model factors
+
+## 1. Diel / tidal structure
+
+### Tide
+
+```{r}
+noaa_tide <- tibble(
+  datetime = seq(as.POSIXct("2025-07-24 00:00", tz = "America/Sitka"),
+                 by = "1 hour", length.out = 96),
+  amplitude = c(
+    # 2025-07-24
+    10.81, 10.78,  9.54,  7.27,  4.37,  1.46, -0.86, -2.09,
+    -2.02, -0.72,  1.49,  4.07,  6.43,  8.08,  8.70,  8.24,
+     6.95,  5.30,  3.82,  3.01,  3.15,  4.27,  6.10,  8.19,
+    # 2025-07-25
+     9.96, 10.90, 10.65,  9.14,  6.63,  3.62,  0.75, -1.36,
+    -2.25, -1.77, -0.09,  2.39,  5.06,  7.33,  8.70,  8.93,
+     8.07,  6.47,  4.64,  3.16,  2.50,  2.87,  4.23,  6.23,
+    # 2025-07-26
+     8.36, 10.02, 10.71, 10.16,  8.38,  5.72,  2.75,  0.11,
+    -1.59, -2.00, -1.06,  0.96,  3.58,  6.17,  8.14,  9.08,
+     8.85,  7.61,  5.77,  3.91,  2.56,  2.14,  2.78,  4.35,
+    # 2025-07-27
+     6.42,  8.44,  9.84, 10.19,  9.32,  7.35,  4.69,  1.95,
+    -0.26, -1.43, -1.29,  0.08,  2.33,  4.91,  7.22,  8.74,
+     9.18,  8.49,  6.94,  4.99,  3.22,  2.11,  1.99,  2.88
+  )
+)
+stopifnot(nrow(noaa_tide) == 96)
+```
+
+### Solar elevation
+
+```{r}
+# solar elevation at the middle of each hour (matches the PC1 hourly bins)
+sun_elevation <- habitat_model_data %>%
+  filter(DATE %in% PLOT_DATES) %>%
+  distinct(DATE, HOUR) %>%
+  mutate(datetime = as.POSIXct(paste(DATE, sprintf("%02d:30:00", as.integer(HOUR))),
+                               tz = SITE_TZ)) %>%
+  mutate(
+    elevation = getSunlightPosition(date = datetime, lat = SITKA_LAT, lon = SITKA_LON)$altitude * 180/pi,
+    azimuth   = getSunlightPosition(date = datetime, lat = SITKA_LAT, lon = SITKA_LON)$azimuth  * 180/pi
+  ) %>%
+  select(DATE, HOUR, elevation, azimuth)
+```
+
+### Sea temperature
+
+Sea temp at 2.2 m depth in Sitka (NOAA).
+
+```{r}
+col_names <- c("YY", "MM", "DD", "hh", "mm", "WDIR", "WSPD", "GST", "WVHT",
+               "DPD", "APD", "MWD", "PRES", "ATMP", "WTMP", "DEWP", "VIS", "TIDE")
+
+stopifnot(file.exists(PATH_SEA_TEMP))
+raw_seatemp_data <- read_table(PATH_SEA_TEMP, skip = 2, col_names = col_names,
+                       col_types = cols(.default = "d"))
+
+# Include July 28 to capture the shifted UTC hours
+full_seatemp_data <- raw_seatemp_data %>%
+  filter(YY == 2025 & MM == 7 & DD %in% 24:28) %>%
+  select(YY, MM, DD, hh, mm, WTMP) %>%
+  mutate(
+    WTMP           = ifelse(WTMP >= 99.0, NA, WTMP),   # 99/999 = no reading
+    WTMP_F         = (WTMP * 1.8) + 32,
+    datetime_utc   = make_datetime(YY, MM, DD, hh, mm, tz = "UTC"),
+    datetime_local = with_tz(datetime_utc, tzone = SITE_TZ)
+  )
+
+final_seatemp_data <- full_seatemp_data %>%
+  transmute(DateTime_UTC   = datetime_utc,
+            DateTime_Local = datetime_local,
+            WTMP, WTMP_F)
+```
+
+## 2. Combined tidal / temperature / solar panel
+
+```{r}
+#| fig-width: 7.2
+#| fig-height: 5.5
+
+# night bands
+sun_df <- getSunlightTimes(
+  date = PLOT_DATES, lat = SITKA_LAT, lon = SITKA_LON,
+  keep = c("sunrise", "sunset"), tz = SITE_TZ
+) %>%
+  mutate(DATE    = as.Date(date),
+         sr_hour = hour(sunrise) + minute(sunrise) / 60,
+         ss_hour = hour(sunset)  + minute(sunset)  / 60)
+
+night_df <- bind_rows(
+  transmute(sun_df, DATE, xmin = 0,       xmax = sr_hour),
+  transmute(sun_df, DATE, xmin = ss_hour, xmax = 24)
+)
+
+# aggregate acoustics and tide 
+agg_pc1_combined <- habitat_model_data %>%
+  filter(DATE %in% PLOT_DATES) %>%
+  group_by(type, DATE, HOUR) %>%
+  summarise(value = mean(urchin_pc1, na.rm = TRUE),
+            se    = sd(urchin_pc1, na.rm = TRUE) / sqrt(n()),
+            .groups = "drop")
+
+agg_pc1_combined <- agg_pc1_combined %>% mutate(HOUR = HOUR + 0.5)
+
+# continuous time across all days
+d0 <- min(PLOT_DATES)
+agg_pc1_combined <- agg_pc1_combined %>%
+  mutate(t = as.numeric(DATE - d0) * 24 + HOUR)
+
+# fit LOESS per habitat type over the full series
+smooth_df <- agg_pc1_combined %>%
+  group_by(type) %>%
+  group_modify(~ {
+    fit  <- loess(value ~ t, data = .x, span = 0.15)  
+    newt <- tibble(t = seq(min(.x$t), max(.x$t), by = 0.25))
+    pr   <- predict(fit, newdata = newt, se = TRUE)
+    newt %>% mutate(fit = pr$fit,
+                    lo  = fit - qt(0.975, pr$df) * pr$se.fit,
+                    hi  = fit + qt(0.975, pr$df) * pr$se.fit)
+  }) %>%
+  ungroup() %>%
+  mutate(DATE = d0 + floor(t / 24),
+         HOUR = t - floor(t / 24) * 24)
+
+tide <- noaa_tide %>%
+  mutate(DATE = as.Date(datetime, tz = SITE_TZ),
+         HOUR = hour(datetime) + minute(datetime) / 60) %>%
+  filter(DATE %in% PLOT_DATES)
+
+temp_df <- full_seatemp_data %>%
+  mutate(DATE = as.Date(datetime_local),
+         HOUR = hour(datetime_local) + minute(datetime_local) / 60) %>%
+  filter(DATE %in% PLOT_DATES)
+
+# solar elevation (hourly values -> plotted at mid-hour to match PC1 bins) 
+elev_df <- sun_elevation %>%
+  filter(DATE %in% PLOT_DATES) %>%
+  mutate(HOUR = HOUR + 0.5)   
+
+library(ggtext)
+
+TXT <- 7
+txt_theme <- theme(
+  text         = element_text(size = TXT),
+  axis.text    = element_text(size = TXT),
+  axis.title   = element_markdown(size = TXT),
+  strip.text   = element_text(size = TXT),
+  legend.text  = element_markdown(size = TXT),
+  legend.title = element_markdown(size = TXT)
+)
+
+# label helper
+ax_lab <- function(main, hint = NULL) {
+  if (is.null(hint)) return(main)
+  paste0(main, "<br><span style='font-size:", TXT, "pt; color:grey40'>", hint, "</span>")
+}
+
+lab_theme <- theme(
+  axis.title.x = element_markdown(size = TXT, lineheight = 1.1, margin = margin(t = 4)),
+  axis.title.y = element_markdown(size = TXT, lineheight = 1.1, margin = margin(r = 4))
+)
+# shared layers
+night_layer <- geom_rect(data = night_df,
+                         aes(xmin = xmin, xmax = xmax, ymin = -Inf, ymax = Inf),
+                         fill = "grey85", alpha = 0.5, inherit.aes = FALSE)
+
+base <- list(
+  facet_grid(. ~ DATE, labeller = labeller(DATE = function(x) format(as.Date(x), "%b %d"))),
+  scale_x_continuous(limits = c(0, 24), breaks = seq(0, 20, 5),
+                     expand = c(0, 0)),
+  theme_urchin_boxed(),
+  theme(panel.spacing.x = unit(0, "pt"))
+)
+no_x     <- theme(axis.text.x = element_blank(), axis.ticks.x = element_blank(),
+                  axis.title.x = element_blank())
+no_strip <- theme(strip.background = element_blank(), strip.text = element_blank())
+
+# pc1 panel
+p_pc1_combined <- ggplot(agg_pc1_combined,
+                         aes(HOUR, value, colour = type, fill = type)) +
+  night_layer +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_errorbar(aes(ymin = value - se, ymax = value + se),
+                width = 0, alpha = 0.3) +
+  geom_point(size = 1.4) +
+geom_ribbon(data = smooth_df,
+            aes(HOUR, ymin = lo, ymax = hi, fill = type),
+            alpha = 0.15, colour = NA, inherit.aes = FALSE) +
+geom_line(data = smooth_df,
+          aes(HOUR, fit, colour = type), linewidth = 1, inherit.aes = FALSE) +
+  scale_colour_manual(name = "Habitat Type",
+                      values = c("Barren" = "#F8766D", "Macro_Forest" = "#00BFC4"),
+                      labels = hab_labs, drop = FALSE) +
+  scale_fill_manual(name = "Habitat Type",
+                    values = c("Barren" = "#F8766D", "Macro_Forest" = "#00BFC4"),
+                    labels = hab_labs, drop = FALSE) +
+  base + no_x +
+  labs(x = NULL,
+       y = ax_lab("Sea urchin activity CUI", "(low noise \u2192 high noise)")) +
+  theme(legend.position = "none") + lab_theme + no_x
+
+# tide panel
+p_tide <- ggplot(tide, aes(HOUR, amplitude)) +
+  night_layer +
+  geom_line(linewidth = 0.5) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_point(size = 0.8) +
+  base + no_x + no_strip +
+  labs(x = NULL, y = ax_lab("Tide", "(ft MLLW)")) +
+  lab_theme + no_x
+
+# temperature panel (now second-to-last: no x-axis)
+p_temp <- ggplot(temp_df, aes(HOUR, WTMP_F)) +
+  night_layer +
+  geom_line(color = "magenta2", linewidth = 0.8) +
+  base + no_x + no_strip +
+  labs(x = NULL,
+       y = ax_lab("Sea temperature", "(\u00B0F, 2.2 m depth)")) +
+  lab_theme + no_x
+
+# solar elevation panel (now bottom: carries the x-axis) 
+p_elev <- ggplot(elev_df, aes(HOUR, elevation)) +
+  night_layer +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_line(color = "goldenrod2", linewidth = 0.8) +
+  geom_point(color = "goldenrod2", size = 0.8) +
+  base + no_strip +
+  labs(x = "Hour (Sitka local)",
+       y = ax_lab("Solar elevation", "(\u00B0 above horizon)")) +
+  lab_theme
+
+# stack
+p_tidal_night_pc1_combined <- p_pc1_combined / p_tide / p_temp / p_elev +
+  plot_layout(heights = c(2, 1, 1, 1))
+
+p_tidal_night_pc1_combined
+fig_save(p_tidal_night_pc1_combined, "tidal_panel_night_pc1_combined.png", height = 14)
+```
+
+# Modeling: urchin activity \~ tide/temperature (RC1) x solar elevation x habitat
+
+## 1. 6-day modeling table
+
+Builds `combined_df_extended` (Jul 23 16:00 to Jul 28 15:59 AKDT, 120 hourly rows per site) from the full hourly NOAA tide table, solar elevation, and hourly sea temperature.
+
+```{r}
+PLOT_DATES_EXT <- as.Date(c("2025-07-23", "2025-07-24", "2025-07-25",
+                            "2025-07-26", "2025-07-27", "2025-07-28"))
+
+# hourly tide, full local days
+stopifnot(file.exists(PATH_TIDES_JULY))
+tide_all <- read_lines(PATH_TIDES_JULY) |>
+  keep(~ grepl("^\\d{4}/\\d{2}/\\d{2}", .x)) |>
+  I() |>
+  read_tsv(col_names = c("date", "day", "time", "amplitude", "blank"),
+           col_types = "cccdc") |>
+  mutate(datetime = as.POSIXct(paste(date, time),
+                               format = "%Y/%m/%d %I:%M %p",
+                               tz = SITE_TZ)) |>
+  dplyr::select(datetime, amplitude)
+
+noaa_tide_ext <- tide_all |>
+  filter(as.Date(datetime, tz = SITE_TZ) %in% PLOT_DATES_EXT,
+         minute(datetime) == 0)
+stopifnot(nrow(noaa_tide_ext) == 144)   # 6 days x 24 hours
+
+# urchin PC1 by habitat/site/hour 
+agg_site_ext <- habitat_model_data %>%
+  filter(full_datetime >= ymd_hms("2025-07-24 00:00:00", tz = "UTC"),
+         DATE %in% PLOT_DATES_EXT) %>%
+  group_by(type, site, DATE, HOUR) %>%
+  summarise(value = mean(urchin_pc1, na.rm = TRUE),
+            se    = sd(urchin_pc1, na.rm = TRUE) / sqrt(n()),
+            .groups = "drop")
+
+tide_hourly_ext <- noaa_tide_ext %>%
+  mutate(DATE = as.Date(datetime, tz = SITE_TZ),
+         HOUR = hour(datetime) + minute(datetime) / 60) %>%
+  rename(tide = amplitude) %>%
+  select(DATE, HOUR, tide)
+
+sun_elevation_ext <- agg_site_ext %>%
+  distinct(DATE, HOUR) %>%
+  mutate(datetime = as.POSIXct(paste(DATE, sprintf("%02d:30:00", as.integer(HOUR))),
+                               tz = SITE_TZ)) %>%
+  mutate(
+    elevation = getSunlightPosition(date = datetime, lat = SITKA_LAT, lon = SITKA_LON)$altitude * 180/pi,
+    azimuth   = getSunlightPosition(date = datetime, lat = SITKA_LAT, lon = SITKA_LON)$azimuth  * 180/pi
+  ) %>%
+  select(DATE, HOUR, elevation, azimuth)
+
+combined_tide_sun <- agg_site_ext %>%
+  inner_join(tide_hourly_ext,   by = c("DATE", "HOUR")) %>%
+  inner_join(sun_elevation_ext, by = c("DATE", "HOUR")) %>%
+  arrange(type, site, DATE, HOUR) %>%
+  mutate(day_index       = as.integer(DATE - min(PLOT_DATES_EXT)),
+         hour_continuous = HOUR + day_index * 24 - 16)   # 0 = 16:00 AKDT on 07-23
+
+#  hourly sea temperature 
+july_data_ext <- raw_seatemp_data %>%
+  mutate(datetime_utc   = make_datetime(YY, MM, DD, hh, mm, tz = "UTC"),
+         datetime_local = with_tz(datetime_utc, SITE_TZ),
+         WTMP   = if_else(WTMP >= 99, NA_real_, WTMP),
+         WTMP_F = WTMP * 1.8 + 32) %>%
+  filter(datetime_utc >= ymd_hms("2025-07-24 00:00:00", tz = "UTC"),
+         datetime_utc <= ymd_hms("2025-07-28 23:59:59", tz = "UTC"))
+
+wtmp_hourly <- july_data_ext %>%
+  mutate(DATE = as.Date(datetime_local, tz = SITE_TZ),
+         HOUR = hour(datetime_local)) %>%
+  group_by(DATE, HOUR) %>%
+  summarise(wtmp_c = mean(WTMP, na.rm = TRUE),
+            wtmp_f = mean(WTMP_F, na.rm = TRUE),
+            n_obs  = sum(!is.na(WTMP)),
+            .groups = "drop")
+
+combined_tide_sun_ext <- combined_tide_sun %>%
+  left_join(wtmp_hourly, by = c("DATE", "HOUR"))
+
+# --- checks (expect 120 rows per site, no missing temperature, 1-hour steps) ---
+combined_tide_sun_ext %>% count(type, site)
+combined_tide_sun_ext %>% summarise(n_missing_temp = sum(is.na(wtmp_c) | is.nan(wtmp_c)))
+combined_tide_sun_ext %>%
+  group_by(type, site) %>%
+  summarise(min_h = min(hour_continuous), max_h = max(hour_continuous),
+            all_steps_1 = all(diff(hour_continuous) == 1), .groups = "drop")
+```
+
+```{r}
+cleaned_combined_tide_sun_ext <- combined_tide_sun_ext %>%
+  filter(complete.cases(tide, wtmp_f, elevation))
+
+unique(cleaned_combined_tide_sun_ext$DATE)   # confirm the 6 days you expect
+
+# varimax rotation of tide / temperature / elevation
+rot6 <- principal(cleaned_combined_tide_sun_ext[, c("tide", "wtmp_f", "elevation")],
+                  nfactors = 2, rotate = "varimax", scores = TRUE)
+
+rot6$loadings   # confirm RC1 = tide/temp, RC2 = elevation
+
+cleaned_combined_tide_sun_ext$rc1 <- rot6$scores[, "RC1"]
+cleaned_combined_tide_sun_ext$rc2 <- rot6$scores[, "RC2"]   # nearly elevation; not used alongside elevation
+
+cleaned_combined_tide_sun_ext <- cleaned_combined_tide_sun_ext %>% mutate(hour_continuous = hour_continuous - min(hour_continuous))
+
+m_lme_6day_rc1 <- lme(value ~ rc1 * elevation * type,
+                      random = ~ 1 | site,
+                      correlation = corAR1(form = ~ hour_continuous | site),
+                      data = cleaned_combined_tide_sun_ext)
+
+summary(m_lme_6day_rc1)
+VarCorr(m_lme_6day_rc1)
+Anova(m_lme_6day_rc1, type = "III")
+```
+
+## 2. Model predictions (emmeans)
+
+```{r}
+# 1. Model predictions
+elev_rng  <- range(cleaned_combined_tide_sun_ext$elevation, na.rm = TRUE)
+elev_vals <- seq(elev_rng[1], elev_rng[2], length.out = 5)   # data-derived (was hard-coded)
+
+rc_range <- range(cleaned_combined_tide_sun_ext$rc1, na.rm = TRUE)
+rc_vals  <- seq(rc_range[1], rc_range[2], length.out = 30)
+
+rg <- ref_grid(m_lme_6day_rc1,
+               at = list(rc1       = rc_vals,
+                         elevation = elev_vals))
+
+preds <- as.data.frame(emmeans(rg, ~ rc1 * elevation * type))
+
+# Match on rounded values so floating-point differences can't produce NA labels
+preds$elevation_lab <- factor(round(preds$elevation, 3),
+                              levels = round(elev_vals, 3),
+                              labels = paste0("Sun: ", round(elev_vals, 1), "\u00B0"))
+
+# 2. Main emmeans plot
+p_emmeans <- ggplot(preds, aes(x = rc1, y = emmean,
+                               color = type, fill = type)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_ribbon(aes(ymin = lower.CL, ymax = upper.CL), alpha = 0.15, color = NA) +
+  geom_line(linewidth = 1) +
+  facet_wrap(~ elevation_lab, nrow = 1) +
+  scale_x_continuous(
+    breaks = c(-1.5, 0, 1.5),
+    labels = c("-1.5<br>Cool", "0", "1.5<br>Warm"),
+    expand = expansion(mult = 0.08)
+  ) +
+  scale_color_manual(name = "Habitat Type", values = hab_cols, labels = hab_labs) +
+  scale_fill_manual(name = "Habitat Type", values = hab_cols, labels = hab_labs) +
+  labs(
+    x = "Tide/temperature factor<br><span style='font-size:7pt; color:grey40'>(high tide, cool \u2192 low tide, warm)</span>",
+    y = "Predicted urchin activity CUI<br><span style='font-size:7pt; color:grey40'>(low noise \u2192 high noise)</span>"
+  ) +
+  theme_urchin_boxed() +                # must come first, before the overrides
+  theme(
+    text               = element_text(size = 8),
+    axis.text.x        = element_markdown(size = 7, lineheight = 1.05),
+    axis.text.y        = element_text(size = 7),
+    axis.title.y = element_markdown(size = TXT),
+    axis.title.x = element_markdown(size = TXT),
+    strip.text         = element_text(size = 8, face = "bold"),
+    panel.spacing.x    = unit(0.9, "lines"),
+    legend.position    = "bottom",
+    legend.title       = element_text(size = 8),
+    legend.text        = element_markdown(size = 8),
+    legend.key.size    = unit(0.8, "lines"),
+    legend.margin      = margin(0, 0, 0, 0),
+    legend.box.spacing = unit(0.6, "lines"),
+    plot.margin        = margin(2, 8, 2, 2)
+  )
+```
+
+Solar-elevation gradient arrow, combined with the emmeans panels and saved.
+
+```{r}
+# 3. Solar-elevation gradient arrow
+sun_pal <- gradient_n_pal(
+  colours = c("#050B24", "#1B2A6B", "#4B3F9E", "#E8604C",
+              "#F7A93B", "#FFD84D", "#FFF3B0"),
+  values = scales::rescale(c(elev_rng[1], -12, -6, 0, 10, 30, elev_rng[2]), from = elev_rng)
+)
+elev_to_col <- function(e) {
+  sun_pal(scales::rescale(pmin(pmax(e, elev_rng[1]), elev_rng[2]), from = elev_rng))
+}
+
+elev_to_x <- function(e) 0.1 + (e - elev_rng[1]) / diff(elev_rng) * 0.8
+
+n <- 300
+arrow_df <- data.frame(x = seq(0.01, 0.95, length.out = n))
+arrow_df$elev <- elev_rng[1] + (arrow_df$x - 0.1) / 0.8 * diff(elev_rng)
+arrow_df$col  <- elev_to_col(arrow_df$elev)
+w <- diff(arrow_df$x[1:2])
+
+head_df <- data.frame(x = c(0.95, 0.95, 1), y = c(0.1, 0.9, 0.5))
+
+dots_df <- data.frame(x = elev_to_x(elev_vals), col = elev_to_col(elev_vals))
+
+tick_df <- data.frame(elev = 0, lab = "Sunrise/Sunset")
+tick_df$x <- elev_to_x(tick_df$elev)
+
+p_arrow <- ggplot() +
+  geom_rect(data = arrow_df,
+            aes(xmin = x, xmax = x + w * 1.05, ymin = 0.35, ymax = 0.65, fill = col)) +
+  geom_polygon(data = head_df, aes(x, y), fill = elev_to_col(elev_rng[2])) +
+  geom_segment(data = tick_df, aes(x = x, xend = x, y = 0.35, yend = 0.65),
+               color = "white", linewidth = 0.4) +
+  geom_point(data = dots_df, aes(x, 0.5, fill = col),
+             shape = 21, size = 2.2, color = "white", stroke = 0.6) +
+ # text layers: convert pt -> mm
+geom_text(data = tick_df, aes(x = x, y = 0.15, label = lab), size = TXT / .pt) +
+annotate("text", x = 0.1, y = 0.85, label = "Solar midnight",
+         size = TXT / .pt, fontface = "bold", vjust = 0) +
+annotate("text", x = 0.9, y = 0.85, label = "Solar noon",
+         size = TXT / .pt, fontface = "bold", vjust = 0) +
+  scale_fill_identity() +
+  scale_x_continuous(limits = c(0, 1), expand = c(0, 0)) +
+  scale_y_continuous(limits = c(0, 1.2), expand = c(0, 0)) +
+  coord_cartesian(clip = "off") +
+  theme_void() +
+  theme(plot.margin = margin(2, 5.5, 0, 22))
+
+# 4. Combine and save
+p_final <- p_arrow / p_emmeans + plot_layout(heights = c(0.2, 1))
+
+p_final
+
+fig_save(p_final, "emmeans_by_elevation_facets_rc1.png", height = 9.5)
+```
+
+```{r}
+
+p_fig4a <- wrap_elements(full = p_tidal_night_pc1_combined)
+p_fig4b <- wrap_elements(full = p_final)
+
+p_fig4 <- (p_fig4a / p_fig4b) +
+  plot_layout(heights = c(14, 9.5)) +          # same ratio as the separate heights (cm)
+  plot_annotation(
+    tag_levels = "A",
+    theme = theme(plot.tag = element_text(size = 9, face = "bold"))
+  )
+
+p_fig4
+
+quartz(file = file.path(FIG_DIR, "figure_4_combined.pdf"), type = "pdf",
+       width = 18.3 / 2.54, height = 23.5 / 2.54)   # inches
+print(p_fig4)
+dev.off()
+```
+
+### emmeans with raw data points
+
+```{r}
+# adding data points to emmeans plot
+
+# model predictions setup
+elev_vals_pts <- seq(min(cleaned_combined_tide_sun_ext$elevation, na.rm = TRUE),
+                     max(cleaned_combined_tide_sun_ext$elevation, na.rm = TRUE), length.out = 5)
+elev_labs_pts <- paste0("Sun: ", round(elev_vals_pts, 1), "\u00B0")
+
+# raw data, assigned to the nearest panel elevation
+raw_pts <- cleaned_combined_tide_sun_ext %>%
+  filter(!is.na(rc1), !is.na(elevation), !is.na(value)) %>%
+  mutate(elev_panel_pts = elev_vals_pts[max.col(-abs(outer(elevation, elev_vals_pts, "-")))],
+         elevation_lab  = factor(round(elev_panel_pts, 3),
+                                 levels = round(elev_vals_pts, 3),
+                                 labels = elev_labs_pts))
+
+# per-panel observed RC1 range
+rng_pts <- raw_pts %>%
+  group_by(elevation_lab) %>%
+  summarise(rc_min = min(rc1), rc_max = max(rc1), .groups = "drop")
+
+# finer grid that includes every panel's exact min and max
+rc_vals_pts2 <- sort(unique(c(
+  seq(min(cleaned_combined_tide_sun_ext$rc1, na.rm = TRUE),
+      max(cleaned_combined_tide_sun_ext$rc1, na.rm = TRUE), length.out = 200),
+  rng_pts$rc_min, rng_pts$rc_max
+)))
+
+rg_pts2    <- ref_grid(m_lme_6day_rc1,
+                       at = list(rc1 = rc_vals_pts2, elevation = elev_vals_pts))
+preds_pts2 <- as.data.frame(emmeans(rg_pts2, ~ rc1 * elevation * type))
+preds_pts2$elevation_lab <- factor(round(preds_pts2$elevation, 3),
+                                   levels = round(elev_vals_pts, 3),
+                                   labels = elev_labs_pts)
+
+# flag unsupported predictions
+preds_flag_pts <- preds_pts2 %>%
+  left_join(rng_pts, by = "elevation_lab") %>%
+  mutate(unsup = coalesce(rc1 < rc_min | rc1 > rc_max, FALSE)) %>%
+  group_by(elevation_lab, type) %>%
+  arrange(rc1, .by_group = TRUE) %>%
+  mutate(grey_seg = unsup | dplyr::lag(unsup, default = FALSE) | dplyr::lead(unsup, default = FALSE)) %>%
+  ungroup()
+
+# final plot
+p_emmeans_pts <- ggplot(preds_flag_pts, aes(x = rc1, y = emmean,
+                                            color = type, fill = type)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "grey50") +
+  geom_point(data = raw_pts, aes(y = value),
+             size = 0.8, alpha = 0.35, shape = 16) +
+
+  # unsupported (extrapolated) part: grey, dashed
+  geom_ribbon(data = filter(preds_flag_pts, unsup),
+              aes(ymin = lower.CL, ymax = upper.CL, group = type),
+              fill = "grey60", alpha = 0.12, colour = NA) +
+  geom_line(data = filter(preds_flag_pts, grey_seg),
+            aes(group = type),
+            colour = "grey65", linewidth = 0.7, linetype = "dashed") +
+  # supported part: coloured by habitat
+  geom_ribbon(data = filter(preds_flag_pts, !unsup),
+              aes(ymin = lower.CL, ymax = upper.CL),
+              alpha = 0.15, colour = NA) +
+  geom_line(data = filter(preds_flag_pts, !unsup), linewidth = 1) +
+
+  facet_wrap(~ elevation_lab, nrow = 1) +
+  scale_x_continuous(
+    breaks = c(-1.5, 0, 1.5),
+    labels = c("-1.5<br>Cool", "0", "1.5<br>Warm"),
+    expand = expansion(mult = 0.08)
+  ) +
+  scale_color_manual(name = "Habitat Type", values = hab_cols, labels = hab_labs) +
+  scale_fill_manual(name = "Habitat Type", values = hab_cols, labels = hab_labs) +
+  labs(
+    x = "Tide/temperature factor<br><span style='font-size:7pt; color:grey40'>(high tide, cool \u2192 low tide, warm)</span>",
+    y = "Urchin activity CUI<br><span style='font-size:7pt; color:grey40'>(low noise \u2192 high noise)</span>"
+  ) +
+  theme_urchin_boxed() +
+  theme(
+    text               = element_text(size = 8),
+    axis.text.x        = element_markdown(size = 7, lineheight = 1.05),
+    axis.text.y        = element_text(size = 7),
+    axis.title.y       = element_markdown(size = TXT),
+    axis.title.x       = element_markdown(size = TXT),
+    strip.text         = element_text(size = 8, face = "bold"),
+    panel.spacing.x    = unit(0.9, "lines"),
+    legend.position    = "bottom",
+    legend.title       = element_text(size = 8),
+    legend.text        = element_markdown(size = 8),
+    legend.key.size    = unit(0.8, "lines"),
+    legend.margin      = margin(0, 0, 0, 0),
+    legend.box.spacing = unit(0.6, "lines"),
+    plot.margin        = margin(2, 8, 2, 2),
+    plot.caption       = element_text(size = 6.5, colour = "grey30", hjust = 0)
+  )
+
+p_emmeans_pts
+```
+
+```{r}
+# Combine and save
+p_final <- p_arrow / p_emmeans_pts + plot_layout(heights = c(0.2, 1))
+
+p_final
+
+fig_save(p_final, "emmeans_by_elevation_facets_rc1.png", height = 9.5)
+
+p_fig4a <- wrap_elements(full = p_tidal_night_pc1_combined)
+p_fig4b <- wrap_elements(full = p_final)
+
+p_fig4 <- (p_fig4a / p_fig4b) +
+  plot_layout(heights = c(14, 9.5)) +
+  plot_annotation(
+    tag_levels = "A",
+    theme = theme(plot.tag = element_text(size = 9, face = "bold"))
+  )
+
+p_fig4
+
+quartz(file = file.path(FIG_DIR, "figure_4_combined.pdf"), type = "pdf",
+       width = 18.3 / 2.54, height = 23.5 / 2.54)
+print(p_fig4)
+dev.off()
+```
+
+```{r}
+# Tide vs temperature 
+# looking at relationship between the two to see if the above emmeans plot (places where data are lacking) makes sense
+hrs_tt <- cleaned_combined_tide_sun_ext %>% distinct(DATE, HOUR) %>% mutate(HOUR_int = floor(HOUR))
+
+tide_hr_tt <- noaa_tide %>%
+  mutate(DATE = as.Date(datetime, tz = SITE_TZ),
+         HOUR_int = hour(datetime)) %>%
+  group_by(DATE, HOUR_int) %>%
+  summarise(tide_ft = mean(amplitude, na.rm = TRUE), .groups = "drop")
+
+temp_hr_tt <- cleaned_combined_tide_sun_ext %>%
+  mutate(HOUR_int = floor(HOUR)) %>%
+  group_by(DATE, HOUR_int) %>%
+  summarise(temp_F = mean(wtmp_f, na.rm = TRUE), .groups = "drop")
+
+tt6 <- hrs_tt %>%
+  inner_join(tide_hr_tt, by = c("DATE", "HOUR_int")) %>%
+  inner_join(temp_hr_tt, by = c("DATE", "HOUR_int")) %>%
+  filter(is.finite(tide_ft), is.finite(temp_F))
+
+p_tide_temp6 <- ggplot(tt6, aes(tide_ft, temp_F)) +
+  geom_point(aes(colour = factor(DATE)), size = 1.5, alpha = 0.7) +
+  geom_smooth(method = "lm", colour = "black", linewidth = 0.8) +
+  labs(x = "Tide (ft MLLW)", y = "Sea temperature (\u00B0F)", colour = "Date") +
+  theme_bw()
+
+p_tide_temp6
+cor.test(tt6$tide_ft, tt6$temp_F)
+```
+
+# Ecological Relationships
+
+## 1. Stepwise Multiple Regression - Forest/Barren SVM
+
+`site_data` (site means of `prob_barren` and `urchin_pc1` joined to `eco_data`) is built in the Urchin PC1 section above.
+
+```{r}
+# One helper for both the prob_barren and PC1 versions.
+make_eco_panel <- function(site_df, yvar, ylab, title) {
+
+  long <- site_df %>%
+    select(site, true_type, all_of(yvar), all_of(names(ECO_VARS))) %>%
+    pivot_longer(all_of(names(ECO_VARS)),
+                 names_to = "variable", values_to = "eco_value") %>%
+    rename(yval = all_of(yvar)) %>%
+    mutate(variable = factor(ECO_VARS[variable], levels = ECO_VARS)) %>%
+    filter(!is.na(eco_value), !is.na(yval))
+
+  stats <- long %>%
+    group_by(variable) %>%
+    summarise(
+      r2  = summary(lm(yval ~ eco_value))$r.squared,
+      p   = summary(lm(yval ~ eco_value))$coefficients[2, 4],
+      rho = suppressWarnings(cor(eco_value, yval, method = "spearman")),
+      .groups = "drop"
+    ) %>%
+    mutate(label = sprintf("R\u00B2 = %.3f, p = %.3f\n\u03C1 = %.2f", r2, p, rho))
+
+  ggplot(long, aes(eco_value, yval)) +
+    geom_smooth(method = "lm", se = TRUE, colour = "black", fill = "grey85") +
+    geom_point(aes(colour = true_type), size = 3) +
+    geom_text_repel(aes(label = site, colour = true_type), size = 3,
+                    show.legend = FALSE, seed = 1, max.overlaps = Inf,
+                    box.padding = 0.5) +
+    geom_text(data = stats, aes(x = -Inf, y = Inf, label = label),
+              hjust = -0.08, vjust = 1.2, size = 3.2, inherit.aes = FALSE) +
+    facet_wrap(~ variable, scales = "free_x") +
+    scale_colour_manual(values = c(Barren = "#F8766D", Macro_Forest = "#00BFC4"),
+                        name = "Habitat") +
+    labs(title = title, subtitle = "n = 6 sites",
+         x = NULL, y = ylab) +
+    theme_bw(base_size = 12) +
+    theme(legend.position = "bottom")
+}
+```
+
+```{r}
+#| fig-width: 11
+#| fig-height: 7
+
+p_eco_prob <- make_eco_panel(site_data, "mean_prob",
+                             "Mean SVM probability (Barren)",
+                             "SVM barren probability vs ecological variables")
+p_eco_pc1  <- make_eco_panel(site_data, "mean_pc1",
+                             "Mean urchin PC1 (higher = more urchin)",
+                             "Urchin acoustic signal (PC1) vs ecological variables")
+
+p_eco_prob
+p_eco_pc1
+
+#ggsave("eco_prob_svm.png", p_eco_prob, width = 11, height = 7, dpi = 150)
+#ggsave("eco_pc1_svm.png",  p_eco_pc1,  width = 11, height = 7, dpi = 150)
+```
+
+```{r}
+run_stepwise <- function(response, data = site_data) {
+  null_model <- lm(as.formula(paste(response, "~ 1")), data = data)
+  full_model <- lm(as.formula(paste(response, "~ red_urchin_density +",
+                                    "red_urchin_biomass + green_urchin_density +",
+                                    "stipe_density")), data = data)
+  step_model <- step(null_model,
+                     scope     = list(lower = null_model, upper = full_model),
+                     direction = "forward",
+                     k         = log(nrow(data)),
+                     trace     = 0)
+
+  print(summary(step_model))
+  cat("Adjusted R2:", round(summary(step_model)$adj.r.squared, 4), "\n")
+  cat("Terms retained:",
+      paste(attr(terms(step_model), "term.labels"), collapse = " + "), "\n")
+  invisible(step_model)
+}
+
+step_prob <- run_stepwise("mean_prob")
+step_pc1  <- run_stepwise("mean_pc1")
+```
+
+```{r}
+tidy_tab <- function(model, name) {
+  s <- summary(model)
+  tidy(model, conf.int = TRUE) |>
+    mutate(Model = name,
+           Term = recode(term,
+                         "(Intercept)"        = "Intercept",
+                         "red_urchin_density" = "Red urchin density",
+                         "stipe_density"      = "Stipe density"),
+           across(c(estimate, std.error, statistic, conf.low, conf.high), ~ round(.x, 3)),
+           p = ifelse(p.value < 0.001, "<0.001", sprintf("%.3f", p.value)),
+           R2 = round(s$r.squared, 3),
+           Adj_R2 = round(s$adj.r.squared, 3),
+           n = nobs(model)) |>
+    select(Model, Term, Estimate = estimate, SE = std.error,
+           CI_low = conf.low, CI_high = conf.high,
+           t = statistic, p, R2, Adj_R2, n)
+}
+
+tab <- bind_rows(tidy_tab(step_prob, "Mean probability"),
+                 tidy_tab(step_pc1,  "Mean PC1"))
+
+write_csv(tab, file.path(TAB_DIR, "regression_table.csv"))
+```
+
+```{r}
+preds <- c("red_urchin_density", "red_urchin_biomass",
+           "green_urchin_density", "stipe_density")
+
+fit_all <- function(response, label, data = site_data) {
+  subsets <- unlist(lapply(0:length(preds), function(k)
+    combn(preds, k, simplify = FALSE)), recursive = FALSE)
+
+  map_dfr(seq_along(subsets), function(i) {
+    vars <- subsets[[i]]
+    rhs  <- if (length(vars) == 0) "1" else paste(vars, collapse = " + ")
+    m    <- lm(as.formula(paste(response, "~", rhs)), data = data)
+
+    g <- glance(m)
+    tidy(m, conf.int = TRUE) %>%
+      transmute(Model    = label,
+                Spec     = rhs,
+                Term     = term,
+                Estimate = estimate, SE = std.error,
+                CI_low = conf.low, CI_high = conf.high,
+                t = statistic, p = p.value,
+                R2 = g$r.squared, Adj_R2 = g$adj.r.squared,
+                n = g$nobs, AIC = AIC(m), BIC = BIC(m))
+  })
+}
+
+all_coefs <- bind_rows(
+  fit_all("mean_prob", "Habitat SVM"),
+  fit_all("mean_pc1",  "Urchin PC1")
+) %>%
+  group_by(Model) %>%
+  mutate(dBIC = BIC - min(BIC)) %>%
+  ungroup() %>%
+  mutate(across(where(is.numeric), ~ round(.x, 3)))
+
+print(all_coefs, n = Inf)
+```
+
+```{r}
+model_summary <- all_coefs %>%
+  distinct(Model, Spec, R2, Adj_R2, n, AIC, BIC, dBIC) %>%
+  arrange(Model, BIC)
+
+print(model_summary, n = Inf)
+```
+
+```{r}
+write_csv(all_coefs,     file.path(TAB_DIR, "all_model_coefficients.csv"))
+write_csv(model_summary, file.path(TAB_DIR, "model_comparison_BIC.csv"))
+
+kable(model_summary, caption = "Candidate models ranked by BIC") %>%
+  kable_styling(full_width = FALSE) %>%
+  collapse_rows(columns = 1, valign = "top")
+```
+
+```{r}
+model_table <- all_coefs %>%
+  group_by(Model, Spec) %>%
+  summarise(
+    k       = n() - 1,                      # predictors (excl. intercept)
+    R2      = first(R2),
+    Adj_R2  = first(Adj_R2),
+    BIC     = first(BIC),
+    .groups = "drop"
+  ) %>%
+  group_by(Model) %>%
+  mutate(dBIC   = BIC - min(BIC),
+         weight = round(exp(-0.5 * dBIC) / sum(exp(-0.5 * dBIC)), 3)) %>%
+  arrange(Model, dBIC) %>%
+  ungroup()
+
+print(model_table, n = Inf)
+
+write_csv(model_table, file.path(TAB_DIR, "model_comparison_summary.csv"))
+
+
+```
+
+```{r}
+hab_color <- function(name = NULL) {
+  scale_color_manual(
+    breaks = c("Macrocystis Forest", "Urchin Barren"),
+    values = c("Macrocystis Forest" = "#00BFC4", "Urchin Barren" = "#F8766D"),
+    # Clean Markdown styling instead of expression() loops
+    labels = c("Macrocystis Forest" = "*Macrocystis* forest", "Urchin Barren" = "Urchin barren"),
+    name   = name
+  )
+}
+
+
+site_data$type_label <- factor(
+  if_else(site_data$true_type == "Macro_Forest", "Macrocystis Forest", "Urchin Barren"),
+  levels = c("Macrocystis Forest", "Urchin Barren")
+)
+site_data$site_name <- tools::toTitleCase(gsub("_", " ", site_data$site))
+```
+
+```{r}
+model1 <- lm(mean_prob ~ red_urchin_density, data = site_data)
+r2_1   <- summary(model1)$r.squared
+p_1    <- summary(model1)$coefficients["red_urchin_density", "Pr(>|t|)"]
+
+p_model1 <- ggplot(site_data, aes(red_urchin_density, mean_prob)) +
+  geom_smooth(method = "lm", se = TRUE, color = "black", fill = "grey70", linewidth = 0.6) +
+ geom_point(aes(color = type_label), size = 1.8) +
+geom_text_repel(aes(label = site_name, color = type_label),
+                size = 2.3, show.legend = FALSE,
+                min.segment.length = 0, segment.size = 0.25,
+                box.padding = 0.4, point.padding = 0.3,
+                max.overlaps = Inf, seed = 1) +
+annotate("text", x = -Inf, y = Inf,
+         label = sprintf("R^2 == %.3f * ',' ~ P == %.4f", r2_1, p_1),
+         parse = TRUE, hjust = -0.1, vjust = 1.5,
+         size = 2.6, colour = "grey30") +
+  scale_y_continuous(limits = c(0, 1), expand = expansion(mult = c(0, 0.05))) +
+  labs(x = "Red urchin density", y = "Probability of assignment as Urchin Barrens (SVM)",
+       color = "Site type") +
+  hab_color("Site type") +
+  theme_urchin_boxed()
+
+p_model1
+```
+
+```{r}
+model2 <- lm(mean_pc1 ~ red_urchin_density + stipe_density, data = site_data)
+site_data$fitted_pc1 <- fitted(model2)
+
+r2_2 <- summary(model2)$r.squared
+p_2  <- pf(summary(model2)$fstatistic[1], summary(model2)$fstatistic[2],
+           summary(model2)$fstatistic[3], lower.tail = FALSE)
+
+p_model2_fit <- ggplot(site_data, aes(fitted_pc1, mean_pc1)) +
+  geom_smooth(method = "lm", se = TRUE, color = "black", fill = "grey70", linewidth = 0.6) +
+geom_point(aes(color = type_label), size = 1.8) +
+geom_text_repel(aes(label = site_name, color = type_label),
+                size = 2.3, show.legend = FALSE,
+                min.segment.length = 0, segment.size = 0.25,
+                box.padding = 0.4, point.padding = 0.3,
+                max.overlaps = Inf, seed = 1) +
+annotate("text", x = -Inf, y = Inf,
+         label = sprintf("R^2 == %.3f * ',' ~ P == %.4f", r2_2, p_2),
+         parse = TRUE, hjust = -0.1, vjust = 1.5,
+         size = 2.6, colour = "grey30") +
+  labs(x = "Predicted PC1 based on stipe and red urchin density",
+       y = "Red sea urchin activity (PC1)",
+       color = "Site type") +
+  hab_color("Site type") +
+  theme_urchin_boxed()
+
+p_model2_fit
+```
+
+```{r}
+p_model1 <- p_model1 + theme_urchin_boxed()
+p_model2_fit <- p_model2_fit + theme_urchin_boxed()
+
+combined <- (p_model1 + p_model2_fit) +
+  plot_layout(guides = "collect") &
+  theme(legend.position = "bottom",
+        legend.justification = "center")
+
+combined
+
+#ggsave("model_panels.pdf", combined,
+      # width = 18.3, height = 8, units = "cm",
+      # device = "pdf")
+```
+
+```{r}
+p_model1
+p_model2_fit
+# Single-panel plots (bar charts, single scatter)
+#ggsave("p_model1.pdf", plot = p_model1,
+     #width = 8, height = 5, dpi = 600, bg = "white")
+
+#ggsave("p_model2_fit.pdf", plot = p_model2_fit,
+       #width = 8, height = 5, dpi = 600, bg = "white")
+```
+
+```{r}
+# Save Plot 1
+ggsave(
+  filename = file.path(FIG_DIR, "p_model1_illustrator.svg"),
+  plot     = p_model1,
+  device   = svglite::svglite,
+  width    = 7,
+  height   = 6,
+  units    = "in"
+)
+
+# Save Plot 2
+ggsave(
+  filename = file.path(FIG_DIR, "p_model2_illustrator.svg"),
+  plot     = p_model2_fit,
+  device   = svglite::svglite,
+  width    = 7,
+  height   = 6,
+  units    = "in"
+)
+```
+
+Robustness checks
+
+```{r}
+cor(site_data$stipe_density, site_data$red_urchin_density)
+car::vif(lm(mean_pc1 ~ red_urchin_density + stipe_density, data = site_data))
+```
+
+```{r}
+# leave-one-out: does stipe_density survive dropping any single site?
+for (i in 1:6) {
+  m <- lm(mean_pc1 ~ red_urchin_density + stipe_density, data = site_data[-i, ])
+  cat(site_data$site[i], ": stipe b =", round(coef(m)[3], 3),
+      " p =", round(summary(m)$coefficients[3, 4], 3), "\n")
+}
+```
+
+```{r}
+cat("mean_pc1 ~ red_urchin_density\n")
+for (i in 1:6) {
+  m <- lm(mean_pc1 ~ red_urchin_density, data = site_data[-i, ])
+  cat(sprintf("drop %-16s b = %6.3f   p = %.3f   R2 = %.3f\n",
+              as.character(site_data$site[i]),
+              coef(m)[2],
+              summary(m)$coefficients[2, 4],
+              summary(m)$r.squared))
+}
+
+cat("\nmean_prob ~ red_urchin_density\n")
+for (i in 1:6) {
+  m <- lm(mean_prob ~ red_urchin_density, data = site_data[-i, ])
+  cat(sprintf("drop %-16s b = %6.3f   p = %.3f   R2 = %.3f\n",
+              as.character(site_data$site[i]),
+              coef(m)[2],
+              summary(m)$coefficients[2, 4],
+              summary(m)$r.squared))
+}
+```
+
+## 2. Community structure
+
+```{r}
+community_data <- read_csv(PATH_COMMUNITY, show_col_types = FALSE) %>%
+  mutate(
+    type_summary = factor(TYPE, levels = c("BARREN", "MACRO")),
+    SITE    = factor(SITE),
+    SEASON  = factor(SEASON),
+    SEGMENT = factor(SEGMENT)
+  )
+
+# community matrix: species only (45 columns)
+comm <- community_data %>%
+  dplyr::select(where(is.numeric), -YEAR, -TRANSECT) %>%
+  as.data.frame()
+
+ncol(comm)                                   # should be 45
+table(community_data$type_summary, useNA = "ifany")
+```
+
+```{r}
+library(vegan)
+
+set.seed(123)
+nmds <- metaMDS(comm, distance = "bray", k = 2, trymax = 100)
+
+nmds$stress
+
+scores_df <- as.data.frame(scores(nmds, display = "sites"))
+scores_df$type <- community_data$TYPE
+scores_df$SITE <- community_data$SITE
+```
+
+```{r}
+COMMUNITY_OBJECTS <- c("comm", "community_data", "nmds", "scores_df")
+
+# Coloured site names for the NMDS legend, matched BY NAME (never by position).
+# scores_df uses SITE = "BATTERY ISLAND" etc. and type = "MACRO" / "BARREN".
+hab_cols_named <- c("BARREN" = "#F8766D", "MACRO" = "#00BFC4")
+
+site_type_nmds <- c("BATTERY ISLAND" = "MACRO",  "CROW ISLAND"  = "MACRO",  "MIDDLE ISLAND" = "MACRO",
+                    "HARRIS ISLAND"  = "BARREN", "SAMSING COVE" = "BARREN", "SANDY COVE"    = "BARREN")
+
+site_labels <- setNames(
+  sprintf("<span style='color:%s'>%s</span>",
+          hab_cols_named[site_type_nmds],
+          tools::toTitleCase(tolower(names(site_type_nmds)))),
+  names(site_type_nmds)
+)
+
+stopifnot(all(unique(as.character(scores_df$SITE)) %in% names(site_labels)))
+```
+
+```{r}
+ncol(comm)
+names(comm)
+```
+
+### PERMANOVA
+
+```{r}
+# PERMANOVA
+set.seed(123)
+
+permanova <- adonis2(
+  comm ~ TYPE + SITE %in% TYPE + TRANSECT %in% SITE + SEGMENT %in% TRANSECT,
+  data         = community_data,
+  method       = "bray",
+  permutations = 999
+)
+
+print(permanova)
+```
+
+```{r}
+# Homogeneity of dispersion
+dist_bm <- vegdist(comm, method = "bray")
+
+dispersion <- betadisper(dist_bm, community_data$TYPE)
+permutest(dispersion)
+plot(dispersion)
+```
+
+### SIMPER
+
+```{r}
+simper_result <- simper(
+  comm,
+  group        = community_data$TYPE,
+  permutations = 999
+)
+
+summary(simper_result)
+# Top contributors to BARREN vs MACRO dissimilarity
+```
+
+### NMDS
+
+```{r}
+community_nmds <- ggplot(scores_df, aes(x = NMDS1, y = NMDS2, color = type, shape = SITE)) +
+  geom_point(size = 3, alpha = 1) +
+  scale_shape_manual(
+    values = c(
+      "BATTERY ISLAND" = 3,  "CROW ISLAND"  = 7,  "MIDDLE ISLAND" = 8,
+      "HARRIS ISLAND"  = 16, "SAMSING COVE" = 17, "SANDY COVE"    = 15
+    ),
+    labels = site_labels,
+    limits = c(
+      "BATTERY ISLAND", "CROW ISLAND", "MIDDLE ISLAND",
+      "HARRIS ISLAND", "SAMSING COVE", "SANDY COVE"
+    )
+  ) +
+  stat_ellipse(aes(group = type), level = 0.95, linetype = "dashed") +
+  scale_color_manual(
+    values = hab_cols_named,
+    labels = c("BARREN" = "Urchin Barren", "MACRO" = "*Macrocystis* Forest")
+  ) +
+  theme_urchin() +
+  theme(
+    legend.position     = "right",
+    panel.grid.major.y  = element_blank(),   # remove horizontal gridlines
+    panel.grid.major.x  = element_blank(),   # already off in theme, kept explicit for clarity
+    axis.line           = element_line(colour = "grey20", linewidth = 0.4)
+  ) +
+  labs(
+    title = paste0("NMDS of community structure (stress = ",
+                   round(nmds$stress, 3), ")"),
+    color = "Habitat Type",
+    shape = "Site"
+  )
+
+community_nmds
+
+#ggsave("community_nmds.pdf", community_nmds)
+```
+
+NMDS with top SIMPER contributors
+
+```{r}
+# Extract top contributors directly from the simper object
+simper_summary <- summary(simper_result)  # simper_result = your simper() output
+simper_top <- simper_summary$BARREN_MACRO  # replace with your actual comparison name, e.g. summary(simper_result)$"BARREN_MACRO"
+
+# Keep top N contributors by cumulative contribution or raw average, filtered to significant ones
+simper_species <- simper_top |>
+  tibble::rownames_to_column("species") |>
+  dplyr::filter(p <= 0.05) |>
+  dplyr::slice_max(average, n = 5)
+
+# Match these species names to their NMDS species scores (from your ordination)
+species_scores_top <- as.data.frame(scores(nmds, display = "species"))
+species_scores_top$species <- rownames(species_scores_top)
+species_scores_top <- dplyr::semi_join(species_scores_top, simper_species, by = "species")
+```
+
+```{r}
+community_nmds_vec <- ggplot(scores_df, aes(x = NMDS1, y = NMDS2, color = type, shape = SITE)) +
+  geom_point(size = 3, alpha = 1) +
+  scale_shape_manual(
+    values = c(
+      "BATTERY ISLAND" = 3,  "CROW ISLAND"  = 7,  "MIDDLE ISLAND" = 8,
+      "HARRIS ISLAND"  = 16, "SAMSING COVE" = 17, "SANDY COVE"    = 15
+    ),
+    labels = site_labels,
+    limits = c(
+      "BATTERY ISLAND", "CROW ISLAND", "MIDDLE ISLAND",
+      "HARRIS ISLAND", "SAMSING COVE", "SANDY COVE"
+    )
+  ) +
+  stat_ellipse(aes(group = type), level = 0.95, linetype = "dashed") +
+  geom_segment(
+    data = species_scores_top,
+    aes(x = 0, y = 0, xend = NMDS1, yend = NMDS2),
+    inherit.aes = FALSE,
+    arrow = arrow(length = unit(0.2, "cm")),
+    color = "grey30", linewidth = 0.15
+  ) +
+  scale_color_manual(
+    values = hab_cols_named,
+    labels = c("BARREN" = "Urchin Barren", "MACRO" = "*Macrocystis* Forest")
+  ) +
+  labs(
+    title = paste0("NMDS of community structure (stress = ",
+                   round(nmds$stress, 3), ")"),
+    color = "Habitat Type",
+    shape = "Site"
+  ) +
+  theme_urchin() +
+  theme(
+    legend.position    = "right",
+    panel.grid.major.y = element_blank(),
+    panel.grid.major.x = element_blank(),
+    panel.background   = element_rect(fill = "white", color = NA),
+    axis.line          = element_line(colour = "grey20", linewidth = 0.4)
+  )
+
+community_nmds_vec
+
+
+ggsave(file.path(FIG_DIR, "community_nmds_vectors.pdf"), community_nmds_vec,
+       width = 18.3, height = 9, units = "cm",
+       device = "pdf", useDingbats = FALSE)
+```
+
+```{r}
+community_nmds_vec_labeled <- ggplot(scores_df, aes(x = NMDS1, y = NMDS2, color = type, shape = SITE)) +
+  geom_point(size = 3, alpha = 1) +
+  scale_shape_manual(
+    values = c(
+      "BATTERY ISLAND" = 3,  "CROW ISLAND"  = 7,  "MIDDLE ISLAND" = 8,
+      "HARRIS ISLAND"  = 16, "SAMSING COVE" = 17, "SANDY COVE"    = 15
+    ),
+    labels = site_labels,
+    limits = c(
+      "BATTERY ISLAND", "CROW ISLAND", "MIDDLE ISLAND",
+      "HARRIS ISLAND", "SAMSING COVE", "SANDY COVE"
+    )
+  ) +
+  stat_ellipse(aes(group = type), level = 0.95, linetype = "dashed") +
+  geom_segment(
+    data = species_scores_top,
+    aes(x = 0, y = 0, xend = NMDS1, yend = NMDS2),
+    inherit.aes = FALSE,
+    arrow = arrow(length = unit(0.2, "cm")),
+    color = "grey30", linewidth = 0.2
+  ) +
+  geom_text_repel(
+    data = species_scores_top,
+    aes(x = NMDS1, y = NMDS2, label = species),
+    inherit.aes = FALSE,
+    color = "grey20", size = 3.2, fontface = "italic",
+    segment.color = "grey50", segment.size = 0.2,
+    min.segment.length = 0, box.padding = 0.3, point.padding = 0.2,
+    max.overlaps = Inf, seed = 42
+  ) +
+  scale_color_manual(
+    values = hab_cols_named,
+    labels = c("BARREN" = "Urchin Barren", "MACRO" = "*Macrocystis* Forest")
+  ) +
+  labs(
+    title = paste0("NMDS of community structure (stress = ",
+                   round(nmds$stress, 3), ")"),
+    color = "Habitat Type",
+    shape = "Site"
+  ) +
+  theme_urchin() +
+  theme(
+    legend.position    = "right",
+    panel.grid.major.y = element_blank(),
+    panel.grid.major.x = element_blank(),
+    panel.background   = element_rect(fill = "white", color = NA),
+    axis.line          = element_line(colour = "grey20", linewidth = 0.4)
+  )
+
+community_nmds_vec_labeled
+ggsave(file.path(FIG_DIR, "community_nmds_vec_labeled.pdf"), community_nmds_vec_labeled,
+       width = 18.3, height = 9, units = "cm",
+       device = "pdf", useDingbats = FALSE)
+```
+
+### SVM Dissimilarity
+
+```{r}
+# Site-level community matrix (aggregate the swath data to 6 sites)
+#    comm is per-segment; collapse to one row per SITE for the 6-site analysis.
+
+site_key <- community_data$SITE
+comm_site <- rowsum(comm, group = site_key)          # sum abundances per site
+# (use aggregate/means instead if your Bray-Curtis was built on mean abundance)
+
+site_names <- rownames(comm_site)
+
+# Community dissimilarity (Bray-Curtis) among the 6 sites
+comm_diss <- vegdist(comm_site, method = "bray")
+
+
+# Acoustic dissimilarity (Euclidean) among the same 6 sites,
+#    from the SVM mean barren probability per site.
+#    Build a named vector: mean SVM barren prob per site.
+
+prob_by_site_svm <- habitat_model_data %>%
+  mutate(prob = prob_barren) %>%
+  group_by(site) %>%
+  summarise(mean_prob = mean(prob, na.rm = TRUE), .groups = "drop")
+
+# align the acoustic sites to the SAME order as comm_site's rownames
+# (normalize case/spacing so the two site labelings match)
+norm <- function(x) toupper(trimws(gsub("[_]+", " ", x)))
+prob_vec <- prob_by_site_svm$mean_prob[
+  match(norm(site_names), norm(prob_by_site_svm$site))
+]
+names(prob_vec) <- site_names
+stopifnot(!any(is.na(prob_vec)))       # halts if any site failed to match
+
+acoustic_diss <- dist(prob_vec, method = "euclidean")   # 15 pairwise distances
+
+# Pair the two dissimilarity sets into 15 rows
+
+pair_labels <- t(combn(site_names, 2))
+diss_df <- data.frame(
+  site_a    = pair_labels[, 1],
+  site_b    = pair_labels[, 2],
+  comm_diss = as.vector(comm_diss) * 100,   # scale to 0-100 like the JMP y-axis
+  acou_diss = as.vector(acoustic_diss)
+)
+
+# label each pair by type combination (MacroMacro / BarrensBarrens / BarrensMacro)
+site_type <- community_data %>%
+  distinct(SITE, TYPE) %>%
+  mutate(SITE = norm(SITE))
+type_of <- setNames(site_type$TYPE, site_type$SITE)
+lab_pair <- function(a, b) {
+  ta <- type_of[norm(a)]; tb <- type_of[norm(b)]
+  paste0(sort(c(ifelse(ta=="BARREN","Barrens","Macro"),
+                ifelse(tb=="BARREN","Barrens","Macro"))), collapse = "")
+}
+diss_df$pair_type <- mapply(lab_pair, diss_df$site_a, diss_df$site_b)
+
+# log fit
+fit <- lm(comm_diss ~ log(acou_diss), data = diss_df)
+s <- summary(fit); f <- s$fstatistic
+cat(sprintf("R2 = %.4f  F(%d,%d) = %.2f  p = %.4f\n",
+            s$r.squared, f[2], f[3], f[1],
+            pf(f[1], f[2], f[3], lower.tail = FALSE)))
+cat(sprintf("Community diss = %.4f + %.4f * log(Acoustic diss)\n",
+            coef(fit)[1], coef(fit)[2]))
+
+# plot
+# plot
+p_fig8 <- ggplot(diss_df, aes(acou_diss, comm_diss)) +
+  geom_smooth(method = "lm", formula = y ~ log(x), se = FALSE,
+              colour = "sienna3", linewidth = 0.6) +
+  geom_text(aes(label = pair_type),
+            size = 7 / .pt,               # geom_text size is in mm, so convert from pt
+            family = "Helvetica",         # geom_text does NOT inherit the theme font
+            colour = "grey20") +
+  labs(x = "Acoustic dissimilarity",
+       y = "Community dissimilarity") +
+  theme_bw(base_size = 9, base_family = "Helvetica") +
+  theme(
+    panel.grid.minor = element_blank(),
+    axis.title  = element_text(size = 9),
+    axis.text   = element_text(size = 8),
+    axis.line   = element_line(linewidth = 0.3),
+    axis.ticks  = element_line(linewidth = 0.3),
+    panel.border = element_rect(linewidth = 0.4)
+  )
+
+print(p_fig8)
+
+ggsave(file.path(FIG_DIR, "figure8_svm_dissimilarity.pdf"), p_fig8,
+       width = 18.3, height = 10, units = "cm",
+       device = "pdf", useDingbats = FALSE)
+
+# optional PNG
+ggsave(file.path(FIG_DIR, "figure8_svm_dissimilarity.png"), p_fig8,
+       width = 18.3, height = 10, units = "cm", dpi = 600)
+```
+
+```{r}
+fit <- lm(comm_diss ~ log(acou_diss), data = diss_df)
+s   <- summary(fit)
+
+# F-statistic, df, and p-value
+f   <- s$fstatistic                      # named vector: value, numdf, dendf
+p   <- pf(f["value"], f["numdf"], f["dendf"], lower.tail = FALSE)
+
+# R-squared
+r2  <- s$r.squared
+adj <- s$adj.r.squared
+
+# Coefficients
+b0  <- coef(fit)[1]
+b1  <- coef(fit)[2]
+
+# annotation text for the final dissimilarity figure
+lab_text <- sprintf("R\u00B2 = %.3f, P = %.4f", r2, p)
+
+cat(sprintf("F(%d,%d) = %.2f, p = %.4f\n", f["numdf"], f["dendf"], f["value"], p))
+cat(sprintf("R2 = %.4f (adj. R2 = %.4f)\n", r2, adj))
+cat(sprintf("Community dissimilarity = %.6f + %.6f*Log(Acoustic dissimilarity)\n", b0, b1))
+```
+
+```{r}
+p_fig8 <- ggplot(diss_df, aes(acou_diss, comm_diss)) +
+  geom_smooth(method = "lm", formula = y ~ log(x), se = TRUE,
+              colour = "black", fill = "grey85", linewidth = 0.6) +
+  geom_point(aes(colour = pair_type, shape = pair_type), size = 2) +
+  scale_colour_manual(
+    values = c("MacroMacro"     = "#00BFC4",
+               "BarrensBarrens" = "#F8766D",
+               "BarrensMacro"   = "orchid3"),
+    name = "Site pair",
+    labels = c("MacroMacro" = "Forest–Forest",
+               "BarrensBarrens" = "Barren–Barren",
+               "BarrensMacro" = "Forest–Barren")) +
+  scale_shape_manual(
+    values = c("MacroMacro"     = 16,   # filled circle
+               "BarrensBarrens" = 17,   # filled triangle
+               "BarrensMacro"   = 15),  # filled square
+    name = "Site pair",
+    labels = c("MacroMacro" = "Forest–Forest",
+               "BarrensBarrens" = "Barren–Barren",
+               "BarrensMacro" = "Forest–Barren")) +
+  annotate("text",
+           x = -Inf, y = Inf,
+           label = lab_text, hjust = -0.1, vjust = 1.5,
+           size = 9 / .pt,                 # annotate size is in mm, so convert from pt
+           family = "Helvetica",           # annotate does NOT inherit the theme font
+           colour = "grey20") +
+  labs(x = "Acoustic dissimilarity", y = "Community dissimilarity") +
+  theme_bw(base_size = 9, base_family = "Helvetica") +
+  theme(
+    panel.grid.minor = element_blank(),
+    legend.position  = "bottom",
+    axis.title       = element_text(size = 9),
+    axis.text        = element_text(size = 9),
+    legend.title     = element_text(size = 9),
+    legend.text      = element_text(size = 9),
+    axis.ticks       = element_line(linewidth = 0.3),
+    panel.border     = element_rect(linewidth = 0.4),
+    legend.key.size  = unit(0.4, "cm")
+  )
+
+p_fig8
+
+ggsave(file.path(FIG_DIR, "svm_dissimilarity.pdf"), p_fig8,
+       width = 18.3, height = 10, units = "cm",
+       device = "pdf", useDingbats = FALSE)
+
+# optional PNG
+#ggsave(file.path(FIG_DIR, "svm_dissimilarity.png"), p_fig8,
+       #width = 18.3, height = 10, units = "cm", dpi = 600)
+```
+
+## 3. Ecological plots
+
+`eco_data` / `ECO_VARS` are loaded in the raw-data section and `site_data` in the Urchin PC1 section.
+
+```{r}
+# summaries
+# Ensure factors and string assignments match perfectly
+eco_by_type <- site_data %>%
+  mutate(type_label = factor(
+    if_else(true_type == "Macro_Forest", "Macrocystis Forest", "Urchin Barren"), # Fix: Capital F
+    levels = c("Macrocystis Forest", "Urchin Barren"))) %>%
+  group_by(type_label) %>%
+  summarise(
+    red_mean   = mean(red_urchin_density, na.rm = TRUE),
+    red_se     = sd(red_urchin_density,   na.rm = TRUE) / sqrt(n()),
+    stipe_mean = mean(stipe_density,      na.rm = TRUE),
+    stipe_se   = sd(stipe_density,        na.rm = TRUE) / sqrt(n()),
+    .groups = "drop")
+
+# by SITE (one value per site)
+eco_by_site <- site_data %>%
+  mutate(
+    site_label = tools::toTitleCase(gsub("_", " ", site)),
+    type_label = factor(
+      if_else(true_type == "Macro_Forest", "Macrocystis Forest", "Urchin Barren"),
+      levels = c("Macrocystis Forest", "Urchin Barren")),
+    site_label = factor(site_label, levels = gsub("_", " ", SITE_ORDER))
+  )
+
+# guard: catch any label that doesn't match SITE_ORDER (would silently vanish)
+stopifnot(!anyNA(eco_by_site$site_label)) 
+```
+
+```{r}
+# 1. Update your type plots with HTML italics and element_markdown()
+p_stipe_type <- ggplot(eco_by_type, aes(type_label, stipe_mean, fill = type_label)) +
+  geom_col(width = 0.65) +
+  geom_errorbar(aes(ymin = stipe_mean - stipe_se, ymax = stipe_mean + stipe_se),
+                width = 0.15, linewidth = 0.4) +
+  geom_label(aes(label = sprintf("%.2f", stipe_mean), y = pmax(stipe_mean, 0.06)),
+             size = 3.3, colour = "grey20", fill = "white",
+             label.size = 0, label.padding = unit(0.1, "lines")) +
+  
+  # SWAP expressions out for clean HTML styling strings:
+  scale_x_discrete(labels = c(
+    "Macrocystis Forest" = "<i>Macrocystis</i> forest",
+    "Urchin Barren"      = "Urchin barren"
+  )) +
+  
+  scale_y_continuous(expand = expansion(mult = c(0, 0.08))) +
+  labs(x = NULL, y = expression(italic("Macrocystis") ~ "stipe density (m"^-2*")")) +
+  hab_fill() + guides(fill = "none") +
+  theme_urchin() +
+  
+  # FORCE the theme to allow markdown styling on the x-axis:
+  theme(axis.text.x = element_markdown()) 
+
+
+p_red_type <- ggplot(eco_by_type, aes(type_label, red_mean, fill = type_label)) +
+  geom_col(width = 0.65) +
+  geom_errorbar(aes(ymin = red_mean - red_se, ymax = red_mean + red_se),
+                width = 0.15, linewidth = 0.4) +
+  geom_label(aes(label = sprintf("%.2f", red_mean), y = pmax(red_mean, 0.06)),
+             size = 3.3, colour = "grey20", fill = "white",
+             label.size = 0, label.padding = unit(0.1, "lines")) +
+  
+  # SWAP expressions out for clean HTML styling strings:
+  scale_x_discrete(labels = c(
+    "Macrocystis Forest" = "<i>Macrocystis</i> forest",
+    "Urchin Barren"      = "Urchin barren"
+  )) +
+  
+  scale_y_continuous(expand = expansion(mult = c(0, 0.08))) +
+  labs(x = NULL, y = expression("Red urchin density (m"^-2*")")) +
+  hab_fill() + guides(fill = "none") +
+  theme_urchin() +
+  
+  # FORCE the theme to allow markdown styling on the x-axis:
+  theme(axis.text.x = element_markdown())
+
+# by site (fixed order)
+p_red_site <- ggplot(eco_by_site, aes(site_label, red_urchin_density, fill = type_label)) +
+  geom_col(width = 0.7) +
+  geom_text(aes(label = sprintf("%.2f", red_urchin_density)),
+            vjust = -0.5, size = 3, colour = "grey40") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.08))) +
+  labs(x = "Site", y = expression("Red urchin density (m"^-2*")")) +
+  hab_fill("Site type") +
+  theme_urchin(angle_x = 30)
+
+p_stipe_site <- ggplot(eco_by_site, aes(site_label, stipe_density, fill = type_label)) +
+  geom_col(width = 0.7) +
+  geom_text(aes(label = sprintf("%.2f", stipe_density)),
+            vjust = -0.5, size = 3, colour = "grey40") +
+  scale_y_continuous(expand = expansion(mult = c(0, 0.08))) +
+  labs(x = "Site", y = expression(italic("Macrocystis") ~ "stipe density (m"^-2*")")) +
+  hab_fill("Site type") +
+  theme_urchin(angle_x = 30)
+
+p_stipe_type; p_red_type; p_red_site; p_stipe_site
+```
+
+```{r}
+# Fixed-size panels (same sizes as the SVM / PC1 panels above), then export
+p_red_type_fx   <- set_panel_size(p_red_type   + labs(title = NULL), height = PANEL_H, width = WIDTH_type)
+p_stipe_type_fx <- set_panel_size(p_stipe_type + labs(title = NULL), height = PANEL_H, width = WIDTH_type)
+p_red_site_fx   <- set_panel_size(p_red_site   + labs(title = NULL), height = PANEL_H, width = WIDTH_SITE)
+p_stipe_site_fx <- set_panel_size(p_stipe_site + labs(title = NULL), height = PANEL_H, width = WIDTH_SITE)
+
+save_fixed_gtable("fig_red_type.pdf",   p_red_type_fx)
+save_fixed_gtable("fig_stipe_type.pdf", p_stipe_type_fx)
+save_fixed_gtable("fig_red_site.pdf",   p_red_site_fx)
+save_fixed_gtable("fig_stipe_site.pdf", p_stipe_site_fx)
+```
+
+Figure 2 composite (8 panels: SVM, urchin PC1, red urchin density, stipe density; by habitat and by site).
+
+```{r}
+
+# panel A
+acc_df <- tibble::tibble(
+  type     = rownames(conf_rate),
+  accuracy = diag(conf_rate)
+) %>%
+  mutate(type_label = factor(if_else(type == BARREN_LABEL,
+                                     "Urchin Barren", "Macrocystis Forest"),
+                             levels = c("Macrocystis Forest", "Urchin Barren")))
+
+p_type <- ggplot(acc_df, aes(type_label, accuracy, fill = type_label)) +
+  geom_col(width = 0.65) +
+  geom_text(aes(label = sprintf("%.2f", accuracy)), size = TXT_GEOM) +
+  scale_fill_manual(values = c("Macrocystis Forest" = "#00BFC4",
+                               "Urchin Barren"      = "#F8766D")) +
+  scale_y_continuous(limits = c(0, 1),
+                     expand = expansion(mult = c(0, 0.05))) +
+  labs(x = NULL, y = "Classification accuracy (SVM)") +
+  theme_urchin()
+
+# shared pieces
+
+font_family <- "Helvetica"
+max_pt      <- 9    # maximum size (pt) for all figure text
+label_pt    <- 10   # panel labels (A-H) only
+
+# One theme for every panel and the legend: Helvetica, nothing above 9 pt
+pub_theme <- theme(
+  text          = element_text(family = font_family, size = max_pt),
+  axis.text     = element_text(family = font_family, size = max_pt),
+  axis.title    = element_text(family = font_family, size = max_pt),
+  legend.text   = element_markdown(family = font_family, size = max_pt),
+  legend.title  = element_text(family = font_family, size = max_pt),
+  plot.title    = element_text(family = font_family, size = max_pt),
+  plot.subtitle = element_text(family = font_family, size = max_pt),
+  plot.caption  = element_text(family = font_family, size = max_pt),
+  strip.text    = element_text(family = font_family, size = max_pt)
+)
+
+lowercase_type_labels <- scale_x_discrete(labels = c(
+  "Macrocystis Forest" = "<i>Macrocystis</i> forest",
+  "Urchin Barren"      = "Urchin barren"
+))
+
+no_x     <- theme(axis.text.x = element_blank(), axis.ticks.x = element_blank(),
+                  axis.title.x = element_blank())
+md_x     <- theme(axis.text.x = element_markdown())
+headroom <- scale_y_continuous(expand = expansion(mult = c(0.02, 0.15)))
+
+# Force every explicitly sized text element in a plot to max_pt
+force_text_size <- function(p, size = max_pt) {
+  for (nm in names(p$theme)) {
+    el <- p$theme[[nm]]
+    if (inherits(el, "element_text") && !is.null(el$size)) {
+      p$theme[[nm]]$size <- size
+    }
+  }
+  p
+}
+
+# Value labels above positive bars, below negative bars.
+# geom_text size is in mm, so max_pt / .pt = 9 pt (use e.g. 7 / .pt for smaller)
+fix_value_labels <- function(p, size = max_pt / .pt) {
+  for (i in seq_along(p$layers)) {
+    if (inherits(p$layers[[i]]$geom, c("GeomText", "GeomLabel"))) {
+      p$layers[[i]]$aes_params$vjust  <- NULL
+      p$layers[[i]]$aes_params$size   <- size
+      p$layers[[i]]$aes_params$family <- font_family
+      m <- p$layers[[i]]$mapping
+      if (is.null(m)) m <- aes()
+      m$vjust <- aes(vjust = after_stat(ifelse(y < 0, 1.4, -0.4)))$vjust
+      p$layers[[i]]$mapping <- m
+    }
+  }
+  p
+}
+
+# clean titles, x labels, and axis titles
+
+# Remove titles and x titles from site plots
+p_site           <- p_site           + labs(title = NULL, x = NULL)
+p_pc1_site_final <- p_pc1_site_final + labs(title = NULL, x = NULL)
+p_red_site       <- p_red_site       + labs(title = NULL, x = NULL)
+p_stipe_site     <- p_stipe_site     + labs(title = NULL, x = NULL)
+
+# Type plots: italic lowercase labels (only needed on the bottom row, G)
+p_type       <- p_type       + lowercase_type_labels
+p_pc1_type   <- p_pc1_type   + lowercase_type_labels
+p_red_type   <- p_red_type   + lowercase_type_labels
+p_stipe_type <- p_stipe_type + lowercase_type_labels + md_x
+
+# Wrap long y-axis titles so they stop getting cut off
+p_type <- p_type + labs(y = "Classification accuracy\n(SVM)")
+
+stipe_ylab <- "*Macrocystis* stipe density\n(m<sup>-2</sup>)"
+p_stipe_type <- p_stipe_type + labs(y = stipe_ylab) +
+  theme(axis.title.y = element_markdown())
+p_stipe_site <- p_stipe_site + labs(y = stipe_ylab) +
+  theme(axis.title.y = element_markdown())
+
+# extract legend
+
+shared_legend <- get_legend(
+  p_red_site +
+    scale_fill_manual(
+      values = c("Macrocystis Forest" = "#00BFC4", "Urchin Barren" = "#F8766D"),
+      labels = c(
+        "Macrocystis Forest" = "<i>Macrocystis</i> forest",
+        "Urchin Barren"      = "Urchin barren"
+      )
+    ) +
+    theme(
+      legend.position  = "bottom",
+      legend.direction = "horizontal",
+      legend.text      = element_markdown()
+    ) +
+    pub_theme +
+    labs(fill = "Site type")
+)
+
+# layout
+p_pc1_type       <- p_pc1_type       + headroom
+p_pc1_site_final <- p_pc1_site_final + headroom
+p_red_type       <- p_red_type       + headroom
+p_red_site       <- p_red_site       + headroom
+p_stipe_type     <- p_stipe_type     + headroom
+p_stipe_site     <- p_stipe_site     + headroom
+
+# 4b. Value label placement, size and font
+p_type           <- fix_value_labels(p_type)
+p_site           <- fix_value_labels(p_site)
+p_pc1_type       <- fix_value_labels(p_pc1_type)
+p_pc1_site_final <- fix_value_labels(p_pc1_site_final)
+p_red_type       <- fix_value_labels(p_red_type)
+p_red_site       <- fix_value_labels(p_red_site)
+p_stipe_type     <- fix_value_labels(p_stipe_type)
+p_stipe_site     <- fix_value_labels(p_stipe_site)
+
+# 4c. X labels only on the bottom row (G and H)
+p_type           <- p_type           + no_x
+p_site           <- p_site           + no_x
+p_pc1_type       <- p_pc1_type       + no_x
+p_pc1_site_final <- p_pc1_site_final + no_x
+p_red_type       <- p_red_type       + no_x
+p_red_site       <- p_red_site       + no_x
+# p_stipe_type and p_stipe_site keep their x labels
+
+# 4d. Strip legends from all panels
+strip_leg <- theme(legend.position = "none")
+p_type           <- p_type           + strip_leg
+p_site           <- p_site           + strip_leg
+p_pc1_type       <- p_pc1_type       + strip_leg
+p_pc1_site_final <- p_pc1_site_final + strip_leg
+p_red_type       <- p_red_type       + strip_leg
+p_red_site       <- p_red_site       + strip_leg
+p_stipe_type     <- p_stipe_type     + strip_leg
+p_stipe_site     <- p_stipe_site     + strip_leg
+
+# 4e. Apply Helvetica 9 pt theme to every panel (added last so it overrides
+#     any larger sizes set earlier; doesn't touch axis.text.x, so the
+#     no_x / md_x tweaks are preserved)
+p_type           <- p_type           + pub_theme
+p_site           <- p_site           + pub_theme
+p_pc1_type       <- p_pc1_type       + pub_theme
+p_pc1_site_final <- p_pc1_site_final + pub_theme
+p_red_type       <- p_red_type       + pub_theme
+p_red_site       <- p_red_site       + pub_theme
+p_stipe_type     <- p_stipe_type     + pub_theme
+p_stipe_site     <- p_stipe_site     + pub_theme
+
+# 4f. Override any child-element sizes left over from earlier panel code
+p_type           <- force_text_size(p_type)
+p_site           <- force_text_size(p_site)
+p_pc1_type       <- force_text_size(p_pc1_type)
+p_pc1_site_final <- force_text_size(p_pc1_site_final)
+p_red_type       <- force_text_size(p_red_type)
+p_red_site       <- force_text_size(p_red_site)
+p_stipe_type     <- force_text_size(p_stipe_type)
+p_stipe_site     <- force_text_size(p_stipe_site)
+shared_legend    <- shared_legend   # legend is already built with pub_theme
+
+# building the grid
+
+master_grid <- ggarrange(
+  p_type,           p_site,
+  p_pc1_type,       p_pc1_site_final,
+  p_red_type,       p_red_site,
+  p_stipe_type,     p_stipe_site,
+  ncol = 2,
+  byrow = TRUE,
+  labels = c("A", "B", "C", "D", "E", "F", "G", "H"),
+  label.args = list(gp = gpar(fontface = "bold", fontsize = label_pt,
+                              fontfamily = font_family)),
+  widths  = c(3.2, 4.0),
+  heights = c(1, 1, 1, 1),
+  draw = FALSE
+)
+
+final_figure <- plot_grid(
+  master_grid,
+  shared_legend,
+  ncol = 1,
+  rel_heights = c(1, 0.05)
+)
+
+# export
+
+ggsave(file.path(path.expand(FIG_DIR), "Figure_2_Complete_Layout.pdf"),
+       final_figure,
+       width = 18.3, height = 26, units = "cm",
+       device = "pdf", useDingbats = FALSE)
+
+# Alternative that embeds fonts (uses your system's Helvetica/Arial/Nimbus Sans):
+# ggsave(file.path(path.expand(FIG_DIR), "Figure_2_Complete_Layout.pdf"),
+#        final_figure, width = 18.3, height = 26, units = "cm", device = cairo_pdf)
+```
+
+# Map of Sites
+
+```{r}
+# ---- 1. SETUP SITES DATA ----
+sites <- data.frame(
+  site = c("Crow Island","Middle Island","Battery Island",
+           "Harris Island","Samsing Cove","Sandy Cove"),
+  type = c("Macrocystis forest","Macrocystis forest","Macrocystis forest",
+           "Urchin barren","Urchin barren","Urchin barren"),
+  x = c(-135.47399,-135.45316,-135.38126,-135.27785,-135.35305,-135.32650),
+  y = c( 57.11711,  57.08433,  57.06040,  57.03242,  56.98664,  56.98737)
+)
+
+utm_crs   <- 32608
+sites_sf  <- st_as_sf(sites, coords = c("x","y"), crs = 4326)
+sites_utm <- st_transform(sites_sf, utm_crs)
+
+# ---- 2. DEFINE BOUNDING BOX FRAME ----
+view_ratio     <- 16 / 9
+view_height_km <- 18
+
+ctr    <- st_coordinates(st_centroid(st_combine(sites_utm)))[1, ]
+half_h <- view_height_km * 1000 / 2
+half_w <- half_h * view_ratio
+frame  <- st_bbox(c(xmin = ctr[["X"]] - half_w, xmax = ctr[["X"]] + half_w,
+                    ymin = ctr[["Y"]] - half_h, ymax = ctr[["Y"]] + half_h),
+                  crs = utm_crs)
+
+options(tigris_class = "sf")
+options(tigris_use_cache = TRUE) # Enabled local caching as recommended
+
+# ---- 3. HIGH-RESOLUTION LOCAL TIGER BASEMAP ----
+frame_sfc <- st_as_sfc(frame)
+
+# 1. Download official high-res shapes
+alaska_land <- area_water(state = "AK", county = "Sitka", year = 2023)
+
+# 2. Invert and force into a proper full sf data frame layer
+coast_polys_filled <- tryCatch({
+  water_projected <- st_transform(alaska_land, utm_crs)
+  geom_diff <- st_difference(frame_sfc, st_union(water_projected))
+  
+  # FIX: Convert the raw geometry (sfc) into a true sf object layer
+  st_sf(geometry = geom_diff)
+}, error = function(e) {
+  fallback <- states(year = 2023) |> 
+    subset(NAME == "Alaska") |> 
+    st_transform(utm_crs) |> 
+    st_intersection(frame_sfc)
+  st_sf(geometry = st_geometry(fallback))
+})
+
+# This assignment now safely succeeds because coast_polys_filled is a true sf object
+st_agr(coast_polys_filled) <- "constant"
+
+# ---- 4. AESTHETICS AND MAPPING LAYERS ----
+# Map your types directly to the aesthetic settings
+map_star <- c("Macrocystis forest" = 15, "Urchin barren" = 1) 
+map_cols <- c("Macrocystis forest" = "#00BFC4", "Urchin barren" = "#F8766D") 
+map_labs <- c("Macrocystis forest" = expression(italic("Macrocystis") ~ "forest"), "Urchin barren" = "Urchin barren")
+
+# ---- MAIN MAP LAYOUT ----
+main <- ggplot() +
+  # Draw land polygons
+  geom_sf(data = coast_polys_filled, fill = "grey80", color = "grey40", linewidth = 0.3) + 
+
+  # Draw data layers using your loaded sites_utm spatial object
+  geom_star(data = sites_utm, aes(geometry = geometry, starshape = type, fill = type),
+            stat = "sf_coordinates", size = 4, color = "black", starstroke = 0.5) +
+
+  scale_fill_manual(name = NULL, values = map_cols, labels = map_labs) +
+  scale_starshape_manual(name = NULL, values = map_star, labels = map_labs) +
+
+         # 1. SCALE BAR (Stays cleanly anchored in the bottom right corner)
+  ggspatial::annotation_scale(
+    location = "br", 
+    width_hint = 0.20, 
+    pad_x = unit(0.5, "cm"), 
+    pad_y = unit(0.4, "cm"),
+    text_col = "black", 
+    line_col = "black", 
+    bar_cols = c("black", "white"),
+    style = "ticks", 
+    text_cex = 0.8
+  ) +
+  
+  # 2. MOVED NORTH ARROW (Relocated to the bottom-left corner)
+  ggspatial::annotation_north_arrow(
+    location = "bl", # Changed to Bottom Left
+    which_north = "grid",
+    height = unit(0.6, "cm"), # Maintained the clean, minimal size
+    width = unit(0.6, "cm"),  
+    pad_x = unit(0.6, "cm"),  # Slightly pushed away from the left border line
+    pad_y = unit(0.4, "cm"),  # Matches the bottom border spacing baseline
+    style = ggspatial::north_arrow_orienteering(
+      text_col = "black", 
+      line_col = "black",
+      fill = c("white", "black")
+    )
+  ) +
+
+  coord_sf(crs = utm_crs,
+           xlim = c(frame[["xmin"]], frame[["xmax"]]),
+           ylim = c(frame[["ymin"]], frame[["ymax"]]),
+           expand = FALSE) +
+  theme_minimal(base_size = 11) +
+   theme(
+    panel.background = element_rect(fill = "white", color = NA), 
+    panel.border      = element_rect(color = "black", fill = NA, linewidth = 0.8),
+    panel.grid.major  = element_line(color = "grey70", linewidth = 0.2),
+    panel.grid.minor  = element_blank(),
+    axis.text         = element_text(size = 8, color = "black"),
+    axis.title        = element_blank(),
+    legend.position   = c(0.85, 0.92),
+    legend.title      = element_blank(),  
+    legend.text       = element_text(size = 11),
+    legend.key        = element_blank(),
+    legend.background = element_rect(fill = scales::alpha("white", 0.9), color = NA),
+    legend.margin     = margin(4, 8, 4, 8),
+    plot.margin       = margin(2, 2, 2, 2)
+  )
+```
+
+```{r}
+# ---- inset window: 140 km half-width, shifted 25 km west to add open ocean on the left ----
+inset_half_km <- 140
+inset_half_w  <- inset_half_km * 1000
+inset_half_h  <- inset_half_w
+
+inset_frame <- st_bbox(c(xmin = (ctr[["X"]] - 25000) - inset_half_w,
+                         xmax = (ctr[["X"]] - 25000) + inset_half_w,
+                         ymin = ctr[["Y"]] - inset_half_h,
+                         ymax = ctr[["Y"]] + inset_half_h),
+                       crs = utm_crs)
+
+inset_bbox_ll <- st_bbox(st_transform(st_as_sfc(inset_frame), 4326))
+```
+
+```{r}
+# ---- INSET LAYERS ----
+
+# Land for the inset (cartographic boundary file = clipped to shoreline, light to draw)
+alaska_inset_map <- states(cb = TRUE, year = 2023, resolution = "500k") |>
+  subset(NAME == "Alaska") |>
+  st_transform(4326) |>
+  st_make_valid() |>
+  st_crop(inset_bbox_ll)          # crop to the inset window for speed
+
+# Red study-area rectangle (your main map frame, in lon/lat to match the inset)
+study_box <- st_as_sfc(frame) |>
+  st_segmentize(1000) |>          # keeps edges true when reprojected
+  st_transform(4326) |>
+  st_sf(geometry = _)
+```
+
+```{r}
+# ---- inset ----
+inset <- ggplot() +
+  geom_sf(data = alaska_inset_map, fill = "grey80", color = "grey40", linewidth = 0.2) +
+  geom_sf(data = study_box, fill = NA, color = "red", linewidth = 1.0) +
+  
+  # Southeast Alaska: Scooted left into the open white space to ensure high legibility
+  annotate(geom = "text", x = -136.9, y = 57.45, label = "Southeast\nAlaska", 
+           size = 3.6, fontface = "italic", color = "black", lineheight = 0.85, 
+           vjust = 0) +
+  
+  # Sitka: Left exactly where it belongs under the red box
+  annotate(geom = "text", x = -135.25, y = 56.80, label = "Sitka", 
+           size = 3.6, fontface = "bold", color = "black", 
+           hjust = 0, vjust = 0.5) +
+  
+  # Gulf of Alaska: Cleanly settled in the lower left marine zone
+  annotate(geom = "text", x = -137, y = 56.55, label = "Gulf of\nAlaska", 
+           size = 3.6, fontface = "italic", color = "grey30", lineheight = 0.85, 
+           hjust = 0.5) +
+           
+  coord_sf(xlim = c(inset_bbox_ll["xmin"], inset_bbox_ll["xmax"]),
+           ylim = c(inset_bbox_ll["ymin"], inset_bbox_ll["ymax"]),
+           expand = FALSE, datum = NA) +
+  theme_void() +
+  theme(
+    panel.border     = element_rect(color = "black", fill = NA, linewidth = 0.8),
+    panel.background = element_rect(fill = "white", color = NA),     
+    plot.background  = element_rect(fill = "transparent", color = NA) 
+  )
+
+
+# ---- 2. MAP COMPOSITE LAYOUT (LARGER VISUAL FOOTPRINT) ----
+map_composite <- ggdraw() +
+  draw_plot(main) +
+  # Expanded width/height to make the inset stand out and look crisp
+  draw_plot(inset, x = 0.05, y = 0.650, width = 0.26, height = 0.32)
+```
+
+```{r}
+# Final map (no title strip)
+final_output <- map_composite
+
+out_height <- 8
+ggsave(
+  filename = file.path(FIG_DIR, "sitka_sound_map.png"),
+  plot     = final_output,
+  width    = out_height * view_ratio,
+  height   = out_height,
+  dpi      = 400,
+  bg       = "white",
+  scale    = .6
+)
+final_output
+```
+
+# Urchin Biomass Equation
+
+To determine red sea urchin biomass, I created a biomass equation from Southeast Alaska red sea urchins to convert sea urchin density values to a more ecologically meaningful measure of grazer impact. Mesocentrotus franciscanus (red sea urchins) were collected from urchin barren sites (Harris Island, Sandy Cove, and Samsing Cove) and from one of the Macrocystis forest sites (Middle Island). Approximately 30 red sea urchins were collected from each urchin barren site (n = 88 total), and 12 from the Macrocystis forest site. Measurements of volume (ml), total body weight (g), test width (mm), and gonad weight (g), were taken from each urchin.
+
+```{r}
+urchin_gsi <- read.csv(PATH_URCHIN_GSI)
+```
+
+```{r}
+set.seed(42)
+
+urchin_gsi <- urchin_gsi[!is.na(urchin_gsi$Test.Width..mm.) & !is.na(urchin_gsi$Total.Body.Weight..g.), ]
+
+x <- urchin_gsi$Test.Width..mm.
+y <- urchin_gsi$Total.Body.Weight..g.
+
+# Exponential 3P model
+# y = Asymptote + Scale * exp(GrowthRate * x)
+fit <- nls(y ~ Asymptote + Scale * exp(GrowthRate * x),
+           start = list(Asymptote = -30, Scale = 20, GrowthRate = 0.03),
+           control = nls.control(maxiter = 200))
+
+coefs <- coef(fit)
+rss <- sum(residuals(fit)^2)
+tss <- sum((y - mean(y))^2)
+rsq <- 1 - rss / tss
+
+cat("Coefficients:\n"); print(coefs)
+cat("R-squared:", rsq, "\n")
+
+pred_fun <- function(pars, xv) pars["Asymptote"] + pars["Scale"] * exp(pars["GrowthRate"] * xv)
+
+xseq <- seq(min(x), max(x), length.out = 200)
+fit_y <- pred_fun(coefs, xseq)
+
+# Bootstrap confidence band (nonparametric residual resampling) 
+resid0 <- residuals(fit)
+fitted0 <- fitted(fit)
+n <- length(y)
+B <- 1000
+boot_preds <- matrix(NA, nrow = B, ncol = length(xseq))
+
+for (b in seq_len(B)) {
+  y_star <- fitted0 + sample(resid0, n, replace = TRUE)
+  fit_b <- tryCatch(
+    nls(y_star ~ Asymptote + Scale * exp(GrowthRate * x),
+        start = as.list(coefs),
+        control = nls.control(maxiter = 100, warnOnly = TRUE)),
+    error = function(e) NULL
+  )
+  if (!is.null(fit_b)) {
+    boot_preds[b, ] <- pred_fun(coef(fit_b), xseq)
+  }
+}
+
+ci_lower <- apply(boot_preds, 2, quantile, probs = 0.025, na.rm = TRUE)
+ci_upper <- apply(boot_preds, 2, quantile, probs = 0.975, na.rm = TRUE)
+
+pred_df <- data.frame(x = xseq, y = fit_y, lower = ci_lower, upper = ci_upper)
+
+#  Annotation text 
+ann_text <- sprintf(
+  "y = %.2f + %.2f*exp(%.4f*x)\n R\u00b2 = %.4f",
+  coefs["Asymptote"], coefs["Scale"], coefs["GrowthRate"], rsq
+)
+
+# Plot
+jmp_blue <- "#4472C4"
+jmp_band <- "#B7C9EC"
+
+urchin_biomass <- ggplot() +
+  geom_ribbon(data = pred_df, aes(x = x, ymin = lower, ymax = upper),
+              fill = jmp_band, alpha = 0.55) +
+  geom_line(data = pred_df, aes(x = x, y = y),
+            color = jmp_blue, linewidth = 0.6) +
+  geom_point(data = urchin_gsi, aes(x = Test.Width..mm., y = Total.Body.Weight..g.),
+             shape = 21, fill = "black", color = "black", size = 1.4, stroke = 0.2) +
+  annotate("text", x = -Inf, y = Inf, label = ann_text,
+           hjust = -0.05, vjust = 1.1,
+           size = 8 / .pt,                  # annotate size is in mm, so convert from pt
+           family = "Helvetica", color = "grey20") +
+  scale_x_continuous(breaks = seq(20, 100, by = 10),
+                     limits = c(min(x) - 3, max(x) + 3)) +
+  scale_y_continuous(breaks = seq(0, 400, by = 100),
+                     limits = c(min(0, min(y)) - 10, max(y) * 1.05)) +
+  labs(x = "Test Width (mm)", y = "Total Body Weight (g)") +
+  theme_bw(base_size = 9, base_family = "Helvetica") +
+  theme(
+    plot.title       = element_text(face = "bold", size = 9, hjust = 0),
+    panel.grid.major = element_line(color = "grey88", linewidth = 0.2),
+    panel.grid.minor = element_blank(),
+    panel.border     = element_rect(color = "grey40", linewidth = 0.4),
+    axis.title       = element_text(size = 9, face = "plain"),
+    axis.text        = element_text(size = 8, color = "black"),
+    axis.ticks       = element_line(color = "grey40", linewidth = 0.3)
+  )
+
+urchin_biomass
+
+ggsave(file.path(FIG_DIR, "urchin_biomass_plot.pdf"), urchin_biomass,
+       width = 18.3, height = 9, units = "cm",
+       device = "pdf", useDingbats = FALSE)
+```
+
+# Long term spectrograms
+
+Long term spectrograms group FFT slices into larger time bins and average and are useful for seeing patterns over multiple days. Here I compute long term spectrograms for each site and plot acoustic index values and the predictive models over the 5 survey days. These supplemental plots (Fig S7-12) are helpful in visualizing and understanding how indices are computed from the spectrogram, and how combining the indices produces the predictive acoustic models.
+
+```{r}
+# 5-day window (UTC instants) 
+start_datetime <- ymd_hms("2025-07-23 23:59:43", tz = SOURCE_TZ)
+end_datetime   <- ymd_hms("2025-07-28 23:59:32", tz = SOURCE_TZ)
+start_local    <- with_tz(start_datetime, SITE_TZ)
+end_local      <- with_tz(end_datetime,   SITE_TZ)
+break_seq      <- seq(floor_date(start_local, "day"), end_local, by = "12 hours")
+
+# site files: <SPL_DIR>/<site>_spl.csv  (lowercase, underscores)
+find_spl_csv <- function(site) {
+  f <- file.path(SPL_DIR, paste0(tolower(site), "_spl.csv"))
+  stopifnot("SPL csv not found for site" = file.exists(f))
+  f
+}
+invisible(lapply(SITE_ORDER, find_spl_csv))   # fail early if any site is off
+
+# shared scale for plots
+shared_scale <- scale_fill_viridis_c(
+  option = "magma",
+  limits = c(-80, -20),
+  oob    = scales::squish,
+  name   = "dB Level",
+  guide  = guide_colourbar(theme = theme(
+    legend.key.height = unit(2.5, "cm"),
+    legend.key.width  = unit(0.3, "cm")
+  ))
+)
+
+thin_y_axis <- scale_y_discrete(
+  breaks = c("20 Hz", "50 Hz", "125 Hz", "315 Hz", "794 Hz",
+             "2 kHz", "5 kHz", "12.7 kHz", "20.2 kHz")
+)
+
+make_spectrogram <- function(site) {
+
+  # folders on disk are lowercase; `site` stays capitalised to match
+  # habitat_model_data$SITE / SITE_ORDER
+  csv_path <- find_spl_csv(site)
+
+  long_data <- read.csv(csv_path) %>%
+    mutate(Timestamp = as.POSIXct(paste(Date, Time),
+                                  format = "%Y-%m-%d %H:%M:%S", tz = SOURCE_TZ)) %>%
+    filter(Timestamp >= start_datetime, Timestamp <= end_datetime) %>%
+    pivot_longer(cols = contains("Octave"),
+                 names_to = "Frequency_Raw", values_to = "dB") %>%
+    mutate(Freq_Hz = as.numeric(gsub("Hz.*", "", gsub("^X", "", Frequency_Raw)))) %>%
+    filter(Freq_Hz <= 24000) %>%                       # drop bands above Nyquist
+    mutate(Frequency_Clean = ifelse(Freq_Hz >= 1000,
+                                    paste0(round(Freq_Hz / 1000, 1), " kHz"),
+                                    paste0(round(Freq_Hz, 0), " Hz"))) %>%
+    arrange(Freq_Hz) %>%
+    mutate(Frequency_Clean = factor(Frequency_Clean, levels = unique(Frequency_Clean)),
+           Timestamp = with_tz(Timestamp, SITE_TZ))
+
+  # most common sampling interval (s) -> tile width
+  time_diffs <- diff(sort(unique(long_data$Timestamp)))
+  units(time_diffs) <- "secs"
+  time_res <- as.numeric(names(sort(table(time_diffs), decreasing = TRUE)[1]))
+
+  ggplot(long_data, aes(x = Timestamp, y = Frequency_Clean, fill = dB)) +
+    geom_tile(width = time_res, height = 1, color = NA, linewidth = 0) +
+    shared_scale +
+    thin_y_axis +
+    scale_x_datetime(
+      limits = c(start_local, end_local),
+      expand = expansion(mult = c(0.01, 0.03))
+    ) +
+    theme_minimal() +
+    labs(title = NULL, x = NULL, y = "Frequency Band") +
+    theme(
+      panel.grid.major = element_blank(),
+      panel.grid.minor = element_blank()
+    )
+}
+
+plot_df <- habitat_model_data %>%
+  mutate(full_datetime = with_tz(force_tz(full_datetime, SOURCE_TZ), SITE_TZ)) %>%
+  select(site, full_datetime, ndsi, aci, adi, aei, prob_barren, urchin_pc1) %>%
+  filter(!is.na(full_datetime)) %>%
+  arrange(site, full_datetime)
+
+sun_times <- getSunlightTimes(
+  date = seq(as.Date("2025-07-23"), as.Date("2025-07-29"), by = "day"),
+  lat = SITKA_LAT, lon = SITKA_LON,
+  keep = c("sunrise", "sunset"),
+  tz = SITE_TZ
+) %>%
+  as_tibble() %>%
+  select(sunrise, sunset)
+
+stack_text_theme <- function() {
+  theme(
+    text         = element_text(size = TXT),
+    axis.text    = element_text(size = TXT),
+    axis.title   = element_text(size = TXT),
+    legend.title = element_text(size = TXT),
+    legend.text  = element_text(size = TXT)
+  )
+}
+
+build_site_stack <- function(spectrogram_plot, data, site_name,
+                             start_local, end_local, break_seq, sun_times) {
+
+  site_data <- data %>%
+    filter(site == tolower(site_name),
+           full_datetime >= start_local,
+           full_datetime <= end_local)
+
+  # sunrise / sunset events inside the window
+  sun_win <- bind_rows(
+    tibble(event = "sunrise", time = sun_times$sunrise),
+    tibble(event = "sunset",  time = sun_times$sunset)
+  ) %>%
+    filter(time >= start_local, time <= end_local) %>%
+    arrange(time)
+
+  # night intervals: sunset(day n) -> sunrise(day n+1), trimmed to the window
+  st <- sun_times %>% arrange(sunrise)
+  night_win <- tibble(
+    start = head(st$sunset, -1),
+    end   = tail(st$sunrise, -1)
+  ) %>%
+    filter(start < end_local, end > start_local)
+
+  add_sun_lines <- function(p) {
+    if (nrow(sun_win) == 0) return(p)
+    p +
+      geom_vline(data = filter(sun_win, event == "sunrise"),
+                 aes(xintercept = time), color = "black", linewidth = 0.5) +
+      geom_vline(data = filter(sun_win, event == "sunset"),
+                 aes(xintercept = time), linetype = "longdash",
+                 color = "black", linewidth = 0.5)
+  }
+
+  add_night_shade <- function(p) {
+    if (nrow(night_win) == 0) return(p)
+    p + geom_rect(data = night_win, inherit.aes = FALSE,
+                  aes(xmin = start, xmax = end, ymin = -Inf, ymax = Inf),
+                  fill = "grey20", alpha = 0.10)
+  }
+
+  make_index_panel <- function(index_name, show_x_axis = FALSE,
+                               colour = "steelblue", limits = NULL,
+                               y_label = index_name) {
+
+    p <- ggplot(site_data, aes(x = full_datetime, y = .data[[index_name]]))
+    p <- add_night_shade(p)                                # shading underneath
+    p <- p + geom_line(linewidth = 0.15, color = colour)   # data
+    p <- add_sun_lines(p)                                  # lines on top
+
+    p <- p +
+      scale_x_datetime(
+        breaks = break_seq,
+        date_labels = "%b-%d %I:%M %p",
+        limits = c(start_local, end_local),
+        expand = expansion(mult = c(0.01, 0.03)),
+        timezone = SITE_TZ
+      ) +
+      theme_minimal() +
+      labs(y = y_label, x = NULL) +
+      theme(panel.grid.minor = element_blank())
+
+    if (!is.null(limits)) p <- p + coord_cartesian(ylim = limits)
+
+    if (show_x_axis) {
+      p <- p + theme(axis.text.x = element_text(angle = 90, vjust = 0.5, hjust = 1))
+    } else {
+      p <- p + theme(axis.text.x = element_blank(), axis.ticks.x = element_blank())
+    }
+    p
+  }
+
+  # spectrogram: sun lines, no x-axis
+  spec_top <- add_sun_lines(spectrogram_plot) +
+    theme(axis.text.x = element_blank(), axis.title.x = element_blank(),
+          axis.ticks.x = element_blank())
+
+  ndsi_panel <- make_index_panel("ndsi")
+  aci_panel  <- make_index_panel("aci")
+  adi_panel  <- make_index_panel("adi")
+  aei_panel  <- make_index_panel("aei")
+
+  barren_panel <- make_index_panel(
+    "prob_barren", colour = "firebrick", limits = c(0, 1),
+    y_label = "Probability of\nUrchin Barren (SVM)"
+  ) +
+    geom_hline(yintercept = 0.5, linetype = "dashed", color = "grey50")
+
+  urchin_panel <- make_index_panel(
+    "urchin_pc1", show_x_axis = TRUE, colour = "darkgreen",
+    limits = c(-4.5, 2), y_label = "Urchin Noise (PC1)"
+  )
+
+  (spec_top / ndsi_panel / aci_panel / adi_panel /
+     aei_panel / barren_panel / urchin_panel) +
+    plot_layout(heights = c(2, 1, 1, 1, 1, 1, 1.3)) +
+    plot_annotation(
+      title = gsub("_", " ", site_name),
+      theme = theme(plot.title = element_text(face = "bold", size = TXT))
+    ) &
+    stack_text_theme()          # one 7 pt text size everywhere, from your setup
+}
+
+# PDF twin of fig_save() (your fig_save writes PNG via ragg)
+fig_save_pdf <- function(plot, name, height = 22, width = FIG_W) {
+  dir.create(FIG_DIR, showWarnings = FALSE, recursive = TRUE)
+  ggsave(file.path(FIG_DIR, paste0(name, ".pdf")), plot,
+         device = grDevices::pdf,
+         width = width, height = height, units = "cm",
+         family = "Helvetica", useDingbats = FALSE)
+}
+
+paired_all <- list()
+
+for (site in SITE_ORDER) {
+  paired_all[[site]] <- build_site_stack(
+    make_spectrogram(site), plot_df, site,
+    start_local, end_local, break_seq, sun_times
+  )
+  fig_save_pdf(paired_all[[site]], paste0(tolower(site), "_paired_all"))
+}
+
+
+```
+
+# Urchin acoustics attenuation
+
+## 1. Packages and settings
+
+```{r}
+REBUILD_ATT <- FALSE   # TRUE = reprocess all wav files (several minutes); FALSE = reuse the saved csv
+
+# acoustic constants
+sr   <- 48000                      # HydroMoth sample rate (Hz)
+nfft <- 2048
+hann <- 0.5 - 0.5 * cos(2 * pi * (0:(nfft - 1)) / (nfft - 1))
+fq   <- (0:(nfft / 2)) * sr / nfft          # Hz
+keep <- fq >= 1000 & fq <= 20000            # 1-20 kHz band
+
+PAD      <- 0.3     # s added before and after every event window
+BG_N_WIN <- 40      # random background windows per substrate
+BG_LEN   <- 3       # s per background window
+BG_SEED  <- 12
+
+RAW_DIRS <- c(CCA = PATH_CCA_RAW, Kelp = PATH_KELP_RAW, Rock = PATH_ROCK_RAW)
+```
+
+## 2. Event windows (clock time on the recordings, "m:ss-ss" or "m:ss-m:ss")
+
+```{r}
+cca_events  <- c("06:27-29","07:33-35","09:29-31","10:51-52","16:28-30","19:26-28","25:01-03",
+                 "27:11-12","30:30-31","31:01-03","31:55-56","32:02-05","32:07-09","32:28-30",
+                 "33:10-12","33:16-17","34:21-23","34:36-37","36:12-14","36:22-24","36:41-43",
+                 "37:09-11","37:37-39","39:57-59","41:31-34","41:50-52","44:52-53")
+
+kelp_events <- c("1:32-34","3:41-43","4:14-16","5:17-20","13:06-09","18:29-31","27:20-23",
+                 "30:41-43","30:58-31:01","31:26-28","33:17-20","36:42-44","38:10-13",
+                 "40:58-41:01","41:14-17","42:12-15","43:22-24","43:41-43","45:55-57",
+                 "46:30-32","48:35-39")
+
+rock_events <- c("5:04-06","11:52-54","13:07-09","13:10-12","14:50-53","16:40-43","16:48-50",
+                 "16:52-55","17:08-10","17:14-17","17:42-44.5","23:58-24:00","24:30-32.5",
+                 "24:53-56","25:13-14","25:32-34","26:39-41","27:08-11","36:42-43","39:36-38.5",
+                 "40:00-02","43:18-19","44:00-02","45:04-05","50:51-53","52:33-35","54:36-37.5",
+                 "59:19-20")
+
+subs <- list(CCA = cca_events, Kelp = kelp_events, Rock = rock_events)
+
+# "06:27-29" -> start/end in seconds; end can be "ss" (same minute), "ss.s", or "m:ss"
+parse_windows <- function(raw) {
+  to_sec <- function(s) { p <- as.numeric(strsplit(s, ":")[[1]]); p[1] * 60 + p[2] }
+  tibble(label = unique(raw)) %>%
+    rowwise() %>%
+    mutate(parts = list(strsplit(label, "-")[[1]]),
+           start = to_sec(parts[1]),
+           end0  = if (grepl(":", parts[2])) to_sec(parts[2])
+                   else floor(start / 60) * 60 + as.numeric(parts[2]),
+           end   = if (end0 <= start) end0 + 60 else end0) %>%
+    ungroup() %>% dplyr::select(label, start, end) %>% arrange(start)
+}
+
+# check: expect 27 / 21 / 28 events, no NAs, durations about 1-4 s
+imap_dfr(subs, ~ parse_windows(.x) %>% mutate(substrate = .y)) %>%
+  group_by(substrate) %>%
+  summarise(n = n(), any_na = any(is.na(start) | is.na(end)),
+            min_dur = min(end - start), max_dur = max(end - start))
+```
+
+## 3. Processing functions
+
+```{r}
+# average power spectrum of a window (Hann, non-overlapping 2048-sample frames)
+avg_spec <- function(f, a, b, dur) {
+  w <- readWave(f, from = max(a, 0), to = min(b, dur), units = "seconds")
+  x <- as.numeric(w@left); x <- x - mean(x)
+  nfr <- floor(length(x) / nfft)
+  M <- matrix(x[1:(nfr * nfft)], nrow = nfft) * hann
+  rowMeans(Mod(mvfft(M))^2)[1:(nfft / 2 + 1)]
+}
+
+# the 11 HydroMoth files for one substrate, with distance (m) and duration (s)
+get_recs <- function(substrate) {
+  recs <- tibble(file = list.files(RAW_DIRS[[substrate]], "^HydroMoth.*\\.wav$",
+                                   full.names = TRUE, ignore.case = TRUE)) %>%
+    mutate(distance = suppressWarnings(
+      as.numeric(sub("^HydroMoth([0-9.]+)_.*$", "\\1", basename(file), ignore.case = TRUE))))
+  if (anyNA(recs$distance))
+    stop("Could not read the distance from these file names (", substrate, "): ",
+         paste(basename(recs$file)[is.na(recs$distance)], collapse = ", "))
+  recs <- recs %>% arrange(distance)
+  if (anyDuplicated(recs$distance))
+    stop("Duplicate distances in ", substrate, " folder: ",
+         paste(basename(recs$file)[recs$distance %in% recs$distance[duplicated(recs$distance)]], collapse = ", "))
+  stopifnot(nrow(recs) == 11)               # 0, 0.25, 0.5, 1, 2, 4, 6, 8, 10, 12, 15 m
+  recs %>% mutate(dur = map_dbl(file, ~ { h <- readWave(.x, header = TRUE); h$samples / h$sample.rate }))
+}
+
+# 1-20 kHz level (relative dB) of every event at every recorder
+event_levels <- function(substrate) {
+  recs <- get_recs(substrate)
+  kw   <- parse_windows(subs[[substrate]])
+  map_dfr(seq_len(nrow(kw)), function(i)
+    map_dfr(seq_len(nrow(recs)), function(r) {
+      S <- avg_spec(recs$file[r], kw$start[i] - PAD, kw$end[i] + PAD, recs$dur[r])
+      tibble(substrate = substrate, event = kw$label[i], distance = recs$distance[r],
+             level_db = 10 * log10(sum(S[keep])))
+    }))
+}
+
+# background level per substrate and recorder: median of random 3 s windows
+noise_levels <- function(substrate, n_win = BG_N_WIN, len = BG_LEN, seed = BG_SEED) {
+  recs <- get_recs(substrate)
+  set.seed(seed)
+  t0 <- runif(n_win, 5, min(recs$dur) - len - 5)
+  map_dfr(seq_len(nrow(recs)), function(r) {
+    p <- map_dbl(t0, function(t) 10 * log10(sum(avg_spec(recs$file[r], t, t + len, recs$dur[r])[keep])))
+    tibble(substrate = substrate, distance = recs$distance[r], bg_db = median(p))
+  })
+}
+```
+
+## 4. Build (or reload) the model data
+
+```{r}
+
+if (exists("attenuation_model_data")) rm(attenuation_model_data)
+
+build_att_data <- function() {
+  sub_names <- c("CCA", "Kelp", "Rock")
+  lev    <- map_dfr(sub_names, event_levels)
+  bg_tbl <- map_dfr(sub_names, noise_levels)
+
+  out <- lev %>%
+    left_join(bg_tbl, by = c("substrate", "distance")) %>%
+    mutate(above_db = level_db - bg_db,                                   # level above background (dB)
+           event_id = paste(substrate, event, sep = "|"),                 # unique across substrates
+           pad_s    = PAD) %>%
+    filter(!(substrate == "Rock" & distance %in% 2)) %>%                  # known bad recorder (NA-safe)
+    dplyr::select(substrate, event, event_id, distance, level_db, bg_db, above_db, pad_s)
+
+  # report duplicates (if any) before stopping
+  dups <- out %>% count(substrate, event, distance) %>% filter(n > 1)
+  if (nrow(dups)) {
+    print(dups, n = 30)
+    print(count(bg_tbl, substrate, distance) %>% filter(n > 1))   # duplicated background rows?
+    stop("Duplicate substrate x event x distance rows, see tables above")
+  }
+
+  # sanity checks: stop before saving a bad file
+  stopifnot(setequal(unique(out$substrate), c("CCA", "Kelp", "Rock")),
+            !anyDuplicated(out[c("substrate", "event", "distance")]),
+            n_distinct(out$event_id) == 76,
+            nrow(out) == 808)
+  out
+}
+
+if (REBUILD_ATT || !file.exists(PATH_ATT)) {
+  message("Processing wav files (several minutes)...")
+  write_csv(build_att_data(), PATH_ATT)
+}
+
+attenuation_model_data <- read_csv(PATH_ATT, show_col_types = FALSE) %>%
+  filter(!is.na(above_db)) %>%
+  mutate(substrate  = factor(substrate),
+         event_id   = factor(event_id),
+         distance_f = factor(distance, levels = sort(unique(distance))))
+
+# expect 808 rows, 76 events, CCA 297 / Kelp 231 / Rock 280, one row per event x distance
+nrow(attenuation_model_data)
+n_distinct(attenuation_model_data$event_id)
+attenuation_model_data %>% count(substrate)
+```
+
+## 5. Candidate models
+
+```{r}
+# FINAL: Student-t errors, linear distance, random intercept per event
+m_lin_t <- glmmTMB(above_db ~ distance + (1 | event_id),
+                   family = t_family(), data = attenuation_model_data)
+
+# alternatives (all pooled across substrates unless noted)
+m_lin_g <- glmmTMB(above_db ~ distance + (1 | event_id),               # Gaussian errors
+                   data = attenuation_model_data)
+m_pool  <- glmmTMB(above_db ~ distance + (1 | event_id),               # t + spread varies with distance
+                   dispformula = ~ distance,
+                   family = t_family(), data = attenuation_model_data)
+m_hing  <- glmmTMB(above_db ~ distance + pmax(distance - 8, 0) + (1 | event_id),   # break at 8 m
+                   family = t_family(), data = attenuation_model_data)
+m_fac   <- glmmTMB(above_db ~ distance_f + (1 | event_id),             # distance as a factor
+                   family = t_family(), data = attenuation_model_data)
+m_sub   <- glmmTMB(above_db ~ distance_f * substrate + (1 | event_id), # substrate x distance (factor)
+                   dispformula = ~ distance + substrate,
+                   family = t_family(), data = attenuation_model_data)
+
+mods <- list(`Linear, t (final)`     = m_lin_t,
+             `Linear, Gaussian`      = m_lin_g,
+             `Linear, t + disp(dist)` = m_pool,
+             `Hinge at 8 m, t`       = m_hing,
+             `Distance factor, t`    = m_fac,
+             `Distance x substrate`  = m_sub)
+
+aic_tab <- tibble(
+  Model = names(mods),
+  df    = map_dbl(mods, ~ attr(logLik(.x), "df")),
+  AIC   = map_dbl(mods, AIC),
+  BIC   = map_dbl(mods, BIC)
+) %>%
+  mutate(dAIC = AIC - min(AIC), dBIC = BIC - min(BIC)) %>%
+  arrange(AIC) %>%
+  mutate(across(c(AIC, BIC, dAIC, dBIC), ~ round(.x, 1)))
+aic_tab
+write_csv(aic_tab, file.path(TAB_DIR, "model_comparison_aic.csv"))
+```
+
+```{r}
+# residual checks: look for a pattern against distance and heavy tails (Gaussian vs t)
+plot(simulateResiduals(m_lin_t))
+plot(simulateResiduals(m_lin_g))
+plot(simulateResiduals(m_hing))
+plot(simulateResiduals(m_fac))
+
+summary(m_lin_t)   # t df in the family parameter: small = heavy tails
+```
+
+## 6. Final pooled linear model
+
+```{r}
+summary(m_lin_t)
+confint(m_lin_t)      # 95% CIs: intercept, slope, variance terms
+
+b  <- fixef(m_lin_t)$cond
+b0 <- unname(b["(Intercept)"]); b1 <- unname(b["distance"])
+x0 <- -b0 / b1                  # distance where the line reaches 0 dB
+x3 <- (3 - b0) / b1             # distance where it reaches 3 dB
+cat(sprintf("above_db = %.2f %+.3f * distance\n", b0, b1))
+cat(sprintf("x-intercept (0 dB): %.1f m\n", x0))
+cat(sprintf("3 dB above background at: %.1f m\n", x3))
+```
+
+```{r}
+# intervals for x0 and x3 by simulating from the fitted coefficients
+set.seed(1)
+V  <- vcov(m_lin_t)$cond[c("(Intercept)", "distance"), c("(Intercept)", "distance")]
+sm <- MASS::mvrnorm(10000, mu = c(b0, b1), Sigma = V)
+mean(sm[, 2] < 0)                    # share of draws where the line falls (should be ~1)
+sm <- sm[sm[, 2] < 0, ]
+
+q <- function(x) round(quantile(x, c(0.5, 0.025, 0.975)), 1)
+derived <- tibble(
+  Quantity = c("Distance at 3 dB above background (m)",
+               "Distance at 0 dB, x-intercept (m; extrapolated beyond 15 m)"),
+  Estimate = c(round(x3, 1), round(x0, 1)),
+  CI_low   = c(q((3 - sm[, 1]) / sm[, 2])[2], q(-sm[, 1] / sm[, 2])[2]),
+  CI_high  = c(q((3 - sm[, 1]) / sm[, 2])[3], q(-sm[, 1] / sm[, 2])[3])
+)
+derived
+write_csv(derived, file.path(TAB_DIR, "model_derived_distances.csv"))
+```
+
+```{r}
+# p-value for the distance slope (Wald z)
+cf    <- summary(m_lin_t)$coefficients$cond
+p_val <- cf["distance", "Pr(>|z|)"]
+p_txt <- if (p_val < 0.001) "p < 0.001" else sprintf("p = %.3f", p_val)
+
+# marginal / conditional R2 (Nakagawa-style), by hand because of the t family
+vf  <- var(as.vector(model.matrix(~ distance, data = attenuation_model_data) %*% fixef(m_lin_t)$cond))
+vr  <- as.numeric(VarCorr(m_lin_t)$cond$event_id[1])      # event_id intercept variance
+nu  <- family_params(m_lin_t)                              # t degrees of freedom
+ve  <- sigma(m_lin_t)^2 * nu / (nu - 2)                    # residual variance of a t
+r2m <- vf / (vf + vr + ve)
+r2c <- (vf + vr) / (vf + vr + ve)
+
+# tables
+ci <- confint(m_lin_t, parm = "beta_")
+fixed <- tibble(
+  Term     = c("Intercept (0 m)", "Distance (per m)"),
+  Estimate = cf[, "Estimate"], SE = cf[, "Std. Error"],
+  CI_low   = ci[, 1], CI_high = ci[, 2],
+  z        = cf[, "z value"], p = cf[, "Pr(>|z|)"]
+) %>%
+  mutate(across(c(Estimate, SE, CI_low, CI_high, z), ~ round(.x, 3)),
+         p = ifelse(p < 0.001, "<0.001", as.character(round(p, 3))))
+
+vc  <- VarCorr(m_lin_t)$cond$event_id
+fit <- tibble(
+  Item  = c("Event random intercept SD (dB)", "Event variance", "Residual scale (t family)",
+            "t degrees of freedom", "Observations", "Events", "AIC", "BIC", "Log-likelihood",
+            "R2 marginal", "R2 conditional"),
+  Value = c(sqrt(vc[1, 1]), vc[1, 1], sigma(m_lin_t), nu, nobs(m_lin_t),
+            n_distinct(attenuation_model_data$event_id), AIC(m_lin_t), BIC(m_lin_t),
+            as.numeric(logLik(m_lin_t)), r2m, r2c) %>% round(3)
+)
+fixed; fit
+write_csv(fixed, file.path(TAB_DIR, "model_fixed_effects.csv"))
+write_csv(fit,   file.path(TAB_DIR, "model_fit_and_random.csv"))
+```
+
+## 7. Figure
+
+```{r}
+nd <- data.frame(distance = seq(0, 30, length.out = 200))
+pr <- predict(m_lin_t, newdata = nd, re.form = NA, se.fit = TRUE)
+nd <- nd %>% mutate(fit = pr$fit, lo = fit - 1.96 * pr$se.fit, hi = fit + 1.96 * pr$se.fit)
+
+eq_txt   <- sprintf("y = %.2f %s %.3f*x", b0, ifelse(b1 < 0, "\u2212", "+"), abs(b1))
+stat_lab <- sprintf("%s\nR\u00B2 marginal = %.3f\nR\u00B2 conditional = %.3f\n%s",
+                    eq_txt, r2m, r2c, p_txt)
+
+set.seed(1)   # reproducible jitter
+p_pool <- ggplot() +
+  geom_jitter(data = attenuation_model_data, aes(distance, above_db),
+              width = 0.15, height = 0, alpha = 0.25, size = 0.8, colour = "grey30") +
+  geom_ribbon(data = nd, aes(distance, ymin = lo, ymax = hi),
+              fill = "#4472C4", alpha = 0.2) +
+  geom_line(data = nd, aes(distance, fit), colour = "#4472C4", linewidth = LINE_W * 1.5) +
+  geom_hline(yintercept = 0, linetype = 2, colour = "grey40", linewidth = LINE_W * 0.6) +
+  geom_vline(xintercept = x0, linetype = 3, colour = "red", linewidth = LINE_W * 0.6) +
+  annotate("point", x = x0, y = 0, colour = "red", size = 2.5) +
+  annotate("text", x = x0, y = 2, hjust = 1.1, colour = "red", size = TXT_GEOM,
+           label = sprintf("x-intercept = %.1f m", x0)) +
+  annotate("text", x = -Inf, y = Inf, hjust = -0.05, vjust = 1.3, size = TXT_GEOM,
+           colour = "grey30", lineheight = 1.05, label = stat_lab) +
+  coord_cartesian(xlim = c(0, 30), ylim = c(-3, 20)) +
+  labs(x = "Distance (m)", y = "Level above background (dB)") +
+  theme_urchin() +
+  theme(panel.border       = element_rect(colour = "grey40", fill = NA, linewidth = LINE_W),
+        axis.line          = element_blank(),
+        panel.grid.major.x = element_line(colour = "grey92", linewidth = 0.3))
+
+p_pool
+
+fig_save(p_pool, "pooled_linear_model.png", height = 10)
+ggsave(file.path(FIG_DIR, "pooled_linear_model.pdf"), p_pool,
+       width = FIG_W, height = 10, units = "cm", device = "pdf", useDingbats = FALSE)
+```
